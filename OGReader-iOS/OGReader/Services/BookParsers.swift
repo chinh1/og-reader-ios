@@ -370,11 +370,11 @@ enum TxtBookConverter {
         if let utf8 = String(data: data, encoding: .utf8) {
             return utf8
         }
-        let cp949 = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.DOSKorean.rawValue))
+        let cp949 = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.dosKorean.rawValue))
         if let legacy = String(data: data, encoding: String.Encoding(rawValue: cp949)) {
             return legacy
         }
-        let eucKr = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.EUC_KR.rawValue))
+        let eucKr = CFStringConvertEncodingToNSStringEncoding(CFStringConvertIANACharSetNameToEncoding("euc-kr" as CFString))
         if let legacy2 = String(data: data, encoding: String.Encoding(rawValue: eucKr)) {
             return legacy2
         }

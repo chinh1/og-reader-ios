@@ -43,7 +43,9 @@ final class DownloadManager {
 
         Task {
             do {
-                updateJob(jobId) { $0.status = "받는 중..."; $0.progress = 0.05 }
+                await MainActor.run {
+                    self.updateJob(jobId) { $0.status = "받는 중..."; $0.progress = 0.05 }
+                }
                 let tmpFile = FileManager.default.temporaryDirectory
                     .appendingPathComponent("dl_\(jobId)_" + (fileNameHint ?? URL(string: url)?.lastPathComponent ?? "book.epub"))
 
@@ -77,7 +79,9 @@ final class DownloadManager {
                     try FileManager.default.moveItem(at: tempURL, to: tmpFile)
                 }
 
-                updateJob(jobId) { $0.status = "책 정리 중..."; $0.progress = 0.9 }
+                await MainActor.run {
+                    self.updateJob(jobId) { $0.status = "책 정리 중..."; $0.progress = 0.9 }
+                }
                 let existing = AppDatabase.shared.findBookBySource(opdsId: opdsId, sourceUrl: url)
                 let imported = try BookStore.shared.importBook(
                     from: tmpFile,
