@@ -166,6 +166,63 @@ final class BookOasisWeb {
         return HTTPCookieStorage.shared.cookies(for: url) ?? []
     }
 
+    func makeDelegateSession(_ delegate: URLSessionDataDelegate) -> URLSession {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = cookieStorage
+        cfg.httpCookieAcceptPolicy = .always
+        cfg.httpShouldSetCookies = true
+        return URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+    }
+
+    func downloadToTemp(_ pathOrUrl: String, trackId: Int) async throws -> URL {
+        try await ensureLogin()
+        guard let url = URL(string: absolute(pathOrUrl)) else { throw URLError(.badURL) }
+
+        func fetchOnce() async throws -> (URL, HTTPURLResponse) {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 120
+            let (tmp, resp) = try await session.download(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                try? FileManager.default.removeItem(at: tmp)
+                throw HttpError(statusCode: 0, message: "오디오 다운로드 응답 없음")
+            }
+            return (tmp, http)
+        }
+
+        var (tmp, http) = try await fetchOnce()
+        let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if http.statusCode == 401 || ct.contains("text/html") {
+            try? FileManager.default.removeItem(at: tmp)
+            try await relogin()
+            (tmp, http) = try await fetchOnce()
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at: tmp)
+            throw HttpError(statusCode: http.statusCode, message: "오디오 받기 오류 (\(http.statusCode))")
+        }
+
+        let cd = http.value(forHTTPHeaderField: "Content-Disposition")
+        let fh = try FileHandle(forReadingFrom: tmp)
+        var head = try fh.read(upToCount: Mp4Headers.headLimit) ?? Data()
+        try? fh.close()
+
+        let hadPssh = head.count >= 12
+        Mp4Headers.dropProtectionHeaders(&head)
+        if hadPssh && !head.isEmpty {
+            let wfh = try FileHandle(forWritingTo: tmp)
+            try wfh.seek(toOffset: 0)
+            try wfh.write(contentsOf: head)
+            try? wfh.close()
+        }
+
+        let mime = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        let ext = Mp4Headers.sniffExtension(head, mimeType: mime, contentDisposition: cd)
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("ogstream_\(trackId)_\(UUID().uuidString.prefix(6)).\(ext)")
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.moveItem(at: tmp, to: dest)
+        return dest
+    }
+
     // MARK: - BookOasis Audiobook API
 
     func libraries() async throws -> [AudioLibrary] {
