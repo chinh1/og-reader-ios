@@ -1,0 +1,283 @@
+import Foundation
+
+final class BookOasisWeb {
+    let server: Server
+    let base: String
+    let session: URLSession
+    let cookieStorage: HTTPCookieStorage
+
+    private static var cache: [String: BookOasisWeb] = [:]
+    private static let lock = NSLock()
+
+    static func of(server: Server) -> BookOasisWeb {
+        let key = "\(server.id)|\(server.url)|\(server.username)"
+        lock.lock(); defer { lock.unlock() }
+        if let existing = cache[key] { return existing }
+        let inst = BookOasisWeb(server: server)
+        cache[key] = inst
+        return inst
+    }
+
+    private var loggedIn = false
+
+    private init(server: Server) {
+        self.server = server
+        if var comps = URLComponents(string: server.url) {
+            if let r = comps.path.range(of: "/opds") {
+                comps.path = String(comps.path[..<r.lowerBound])
+            }
+            comps.query = nil
+            comps.fragment = nil
+            var s = comps.string ?? server.url
+            while s.hasSuffix("/") { s.removeLast() }
+            self.base = s
+        } else {
+            self.base = server.url.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+
+        let storage = HTTPCookieStorage()
+        storage.cookieAcceptPolicy = .always
+        self.cookieStorage = storage
+        let cfg = URLSessionConfiguration.default
+        cfg.httpCookieStorage = storage
+        cfg.httpShouldSetCookies = true
+        self.session = URLSession(configuration: cfg)
+    }
+
+    func absolute(_ path: String) -> String {
+        if path.hasPrefix("http://") || path.hasPrefix("https://") { return path }
+        return base + (path.hasPrefix("/") ? path : "/\(path)")
+    }
+
+    func ensureLogin() async throws {
+        if loggedIn { return }
+        try await login()
+    }
+
+    func login() async throws {
+        guard let url = URL(string: "\(base)/login") else {
+            throw HttpError(statusCode: 0, message: "서버 주소가 올바르지 않습니다")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let body: [String: Any] = [
+            "username": server.username,
+            "password": server.password,
+            "remember_me": true
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw HttpError(statusCode: 0, message: "북오아시스 로그인 응답 없음")
+        }
+        let text = String(data: data, encoding: .utf8) ?? ""
+        let ok = (200..<300).contains(http.statusCode) && !text.contains("\"success\":false") && !text.contains("\"success\": false")
+        if !ok {
+            throw HttpError(statusCode: http.statusCode, message: "북오아시스 로그인 실패: 아이디·비밀번호를 확인하세요")
+        }
+        loggedIn = true
+    }
+
+    func getJSON(_ path: String, params: [String: String?] = [:]) async throws -> [String: Any] {
+        try await ensureLogin()
+        guard var comps = URLComponents(string: "\(base)\(path)") else {
+            throw HttpError(statusCode: 0, message: "잘못된 경로: \(path)")
+        }
+        let items = params.compactMap { k, v -> URLQueryItem? in
+            guard let v, !v.isEmpty else { return nil }
+            return URLQueryItem(name: k, value: v)
+        }
+        if !items.isEmpty { comps.queryItems = items }
+        guard let url = comps.url else { throw URLError(.badURL) }
+
+        for attempt in 0..<2 {
+            var req = URLRequest(url: url)
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else { throw HttpError(statusCode: 0, message: "응답 없음") }
+            if http.statusCode == 401 && attempt == 0 {
+                loggedIn = false
+                try await login()
+                continue
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw HttpError(statusCode: http.statusCode, message: "북오아시스 오류 (\(http.statusCode))")
+            }
+            guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw HttpError(statusCode: 0, message: "JSON 형식 오류")
+            }
+            if let ok = obj["success"] as? Bool, !ok {
+                throw HttpError(statusCode: 0, message: (obj["error"] as? String) ?? "북오아시스 오류")
+            }
+            return obj
+        }
+        throw HttpError(statusCode: 401, message: "북오아시스 로그인이 필요합니다")
+    }
+
+    func postJSON(_ path: String, body: [String: Any]) async throws -> [String: Any] {
+        try await ensureLogin()
+        guard let url = URL(string: "\(base)\(path)") else { throw URLError(.badURL) }
+        for attempt in 0..<2 {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse else { throw HttpError(statusCode: 0, message: "응답 없음") }
+            if http.statusCode == 401 && attempt == 0 {
+                loggedIn = false
+                try await login()
+                continue
+            }
+            return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        }
+        return [:]
+    }
+
+    func bytes(_ pathOrUrl: String) async throws -> Data {
+        try await ensureLogin()
+        guard let url = URL(string: absolute(pathOrUrl)) else { throw URLError(.badURL) }
+        let (data, resp) = try await session.data(from: url)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw HttpError(statusCode: (resp as? HTTPURLResponse)?.statusCode ?? 0, message: "다운로드 실패")
+        }
+        return data
+    }
+
+    func cookiesForStreaming(url: URL) -> [HTTPCookie] {
+        cookieStorage.cookies(for: url) ?? []
+    }
+
+    // MARK: - BookOasis Audiobook API
+
+    func libraries() async throws -> [AudioLibrary] {
+        let obj = try await getJSON("/api/media/libraries")
+        let arr = (obj["libraries"] as? [[String: Any]]) ?? []
+        return arr.compactMap { l in
+            guard let id = Self.str(l, "id") else { return nil }
+            return AudioLibrary(id: id, name: Self.str(l, "name") ?? id)
+        }
+    }
+
+    func list(libraryId: String, search: String?, sort: AudioSort, desc: Bool, page: Int) async throws -> (items: [AudioItem], hasMore: Bool, total: Int?) {
+        let obj = try await getJSON("/api/media/list", params: [
+            "type": "audiobook",
+            "library_id": libraryId,
+            "search": search,
+            "sort": sort.api(desc: desc),
+            "page": "\(page)",
+            "limit": "40"
+        ])
+        let arr: [[String: Any]] = (["items", "series", "data", "list", "books"].compactMap { obj[$0] as? [[String: Any]] }.first) ?? []
+        let items: [AudioItem] = arr.compactMap { o in
+            guard let title = Self.str(o, "display_name", "series_alias", "series_name", "title", "name") else { return nil }
+            return AudioItem(
+                id: Self.int(o, "representative_book_id", "audiobook_id", "book_id", "id", "first_book_id"),
+                title: title,
+                author: Self.str(o, "author", "artist"),
+                libraryId: Self.str(o, "library_id") ?? Self.str(o, "series_key")?.split(separator: ":").first.map(String.init),
+                cover: Self.str(o, "cover_image", "cover", "cover_url", "thumbnail"),
+                progress: Self.dbl(o, "total_progress_pct", "progress_pct", "progress"),
+                completed: (Self.int(o, "is_completed") ?? 0) != 0,
+                added: Self.str(o, "latest_added"),
+                folder: Self.str(o, "anchor_dir")
+            )
+        }
+        let hasMore = (obj["has_more"] as? Bool) ?? (items.count >= 40)
+        let pg = obj["pagination"] as? [String: Any]
+        let total = Self.int(obj, "total", "total_count", "totalCount", "count") ?? pg.flatMap { Self.int($0, "total", "total_count", "count") }
+        return (items, hasMore, total)
+    }
+
+    func detail(aid: Int?, title: String, libraryId: String?) async throws -> (book: AudioBook, summary: String?, percent: Double, completed: Bool) {
+        let obj = try await getJSON("/api/media/detail", params: [
+            "type": "audiobook",
+            "series": title,
+            "library_id": libraryId ?? "all",
+            "representative_book_id": aid.map { "\($0)" }
+        ])
+        let meta = (obj["meta"] as? [String: Any]) ?? [:]
+        let booksArr = (obj["books"] as? [[String: Any]]) ?? []
+        let tracks: [AudioTrack] = booksArr.compactMap { t in
+            guard let tid = Self.int(t, "id") else { return nil }
+            let rawTitle = Self.str(t, "title", "track_code") ?? "\(Self.int(t, "track_number") ?? tid)"
+            let cleaned = rawTitle.replacingOccurrences(of: #"\.(mp3|m4b|m4a|flac|aac|wav|ogg|opus|wma)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            return AudioTrack(id: tid, title: cleaned, durationSec: Self.dbl(t, "duration") ?? 0)
+        }
+        let resolvedId = Self.int(meta, "id") ?? aid ?? 0
+        let cover = Self.str(meta, "cover_image").map { absolute($0) }
+        let book = AudioBook(
+            id: resolvedId,
+            title: Self.str(meta, "series_alias", "series_name") ?? title,
+            author: Self.str(meta, "author"),
+            coverUrl: cover,
+            tracks: tracks,
+            startTrackId: Self.int(meta, "current_track_id"),
+            startSeconds: Self.dbl(meta, "current_time") ?? 0,
+            serverId: server.id,
+            libraryId: libraryId
+        )
+        let summary = Self.str(meta, "summary")
+        let pct = Self.dbl(meta, "total_progress_pct") ?? 0
+        let completed = (Self.int(meta, "is_completed") ?? 0) != 0
+        return (book, summary == "등록된 설명이 없습니다." ? nil : summary, pct, completed)
+    }
+
+    func syncProgress(audiobookId: Int, trackId: Int, seconds: Double, rate: Double, percent: Double, completed: Bool) async {
+        var payload: [String: Any] = [
+            "current_track_id": trackId,
+            "current_time": seconds,
+            "playback_rate": rate,
+            "total_progress_pct": completed ? 100.0 : percent
+        ]
+        if completed { payload["is_completed"] = 1 }
+        _ = try? await postJSON("/api/media/audiobooks/\(audiobookId)/progress", body: payload)
+    }
+
+    private static func str(_ o: [String: Any], _ keys: String...) -> String? {
+        for k in keys {
+            if let s = o[k] as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty, s != "-" {
+                return s
+            }
+            if let n = o[k] as? NSNumber {
+                return n.stringValue
+            }
+        }
+        return nil
+    }
+
+    private static func int(_ o: [String: Any], _ keys: String...) -> Int? {
+        for k in keys {
+            if let n = o[k] as? NSNumber { return n.intValue }
+            if let s = o[k] as? String, let v = Int(s) { return v }
+        }
+        return nil
+    }
+
+    private static func dbl(_ o: [String: Any], _ keys: String...) -> Double? {
+        for k in keys {
+            if let n = o[k] as? NSNumber { return n.doubleValue }
+            if let s = o[k] as? String, let v = Double(s) { return v }
+        }
+        return nil
+    }
+}
+
+enum AudioSort: String, CaseIterable, Identifiable {
+    case name = "이름"
+    case folder = "폴더 이름"
+    case added = "추가한 날짜"
+
+    var id: String { rawValue }
+
+    func api(desc: Bool) -> String {
+        switch self {
+        case .name: return desc ? "desc" : "asc"
+        case .folder: return desc ? "folder_desc" : "folder_asc"
+        case .added: return desc ? "date_desc" : "date_asc"
+        }
+    }
+}

@@ -1,0 +1,1389 @@
+import PDFKit
+import SwiftUI
+import UIKit
+
+struct EpubReaderView: View {
+    let bookId: String
+    var onOpenNextVolume: ((BookEntity) -> Void)?
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    @State private var book: BookEntity?
+    @State private var pkg: EpubPackage?
+    @State private var prefs: BookReaderPrefs
+
+    @State private var spineIndex = 0
+    @State private var chapterFraction: Float = 0
+    @State private var currentPage = 1
+    @State private var totalPages = 1
+    @State private var anchorId: String?
+    @State private var focusHighlightId: String?
+    @State private var findQuery: String?
+    @State private var findNth = 0
+
+    @State private var htmlContent = ""
+    @State private var baseURL: URL?
+    @State private var loadToken = UUID().uuidString
+
+    @State private var showBars = false
+    @State private var activeSheet: ReaderSheet?
+    @State private var showAaPanel = false
+    @State private var aaTab = 0
+
+    @State private var lookupText: String?
+    @State private var editingHighlight: HighlightEntity?
+    @State private var viewingImageURL: String?
+    @State private var toastMsg: String?
+
+    // AI Translation State
+    @State private var translationMap: [String: String]?
+    @State private var isTranslating = false
+    @State private var translateProgressText = ""
+
+    // AI Summary / Story / Q&A
+    @State private var summaryText = ""
+    @State private var storyText = ""
+    @State private var qaTurns: [BookQuestionTurn] = []
+    @State private var qaInput = ""
+    @State private var aiBusy = false
+    @State private var aiError: String?
+
+    // Search
+    @State private var searchQuery = ""
+    @State private var searchResults: [(spine: Int, chapterTitle: String, snippet: String, nth: Int)] = []
+
+    // Reading Time
+    @State private var lastActiveTime = Date()
+    @State private var timeTimer: Timer?
+
+    @StateObject private var bridge = ReaderWebBridgeController()
+
+    enum ReaderSheet: Identifiable {
+        case menu, tts, aiSummary, aiStory, aiQuestion, pronDict
+        var id: Int { hashValue }
+    }
+
+    init(bookId: String, onOpenNextVolume: ((BookEntity) -> Void)? = nil) {
+        self.bookId = bookId
+        self.onOpenNextVolume = onOpenNextVolume
+        _prefs = State(initialValue: BookReaderPrefs(bookId: bookId))
+    }
+
+    private var resolvedTheme: ReaderTheme {
+        if let appTheme = AppSettings.shared.themeMode.readerTheme, prefs.theme == .auto {
+            return appTheme
+        }
+        return prefs.theme.resolved(appDark: colorScheme == .dark)
+    }
+
+    private var currentChapterTitle: String {
+        guard let pkg, spineIndex < pkg.spine.count else { return "" }
+        let path = pkg.spine[spineIndex].path
+        return pkg.toc.first(where: { $0.path == path })?.title ?? "제 \(spineIndex + 1)장"
+    }
+
+    var body: some View {
+        ZStack {
+            resolvedTheme.bgColor.ignoresSafeArea()
+
+            if pkg != nil {
+                ReaderWebView(
+                    html: htmlContent,
+                    baseURL: baseURL,
+                    loadToken: loadToken,
+                    controller: bridge
+                )
+                .ignoresSafeArea(.container, edges: AppSettings.shared.hideStatusBar ? .all : [])
+            } else {
+                ProgressView("책 여는 중...")
+            }
+
+            // Corner Bookmark Tap Target
+            VStack {
+                HStack {
+                    Spacer()
+                    Button {
+                        toggleCornerBookmark()
+                    } label: {
+                        Image(systemName: hasBookmarkHere ? "bookmark.fill" : "bookmark")
+                            .font(.system(size: 16))
+                            .foregroundStyle(hasBookmarkHere ? resolvedTheme.accentColor : resolvedTheme.mutedColor.opacity(0.45))
+                            .padding(14)
+                    }
+                }
+                Spacer()
+            }
+            .padding(.top, 2)
+
+            // Read-Aloud Mini Bar
+            if ReadAloudEngine.shared.isActive {
+                VStack {
+                    Spacer()
+                    ReadAloudOverlayBar(theme: resolvedTheme) {
+                        activeSheet = .tts
+                    }
+                    .padding(.bottom, showBars ? 88 : 16)
+                }
+            }
+
+            // Top & Bottom Chrome
+            if showBars {
+                VStack(spacing: 0) {
+                    topBar
+                    Spacer()
+                    bottomBar
+                }
+                .transition(.opacity)
+            }
+
+            // Aa Settings Bottom Card
+            if showAaPanel {
+                VStack {
+                    Spacer()
+                    aaCard
+                }
+                .background(Color.black.opacity(0.25).ignoresSafeArea().onTapGesture {
+                    withAnimation { showAaPanel = false }
+                })
+                .transition(.move(edge: .bottom))
+            }
+
+            // Toast
+            if let toastMsg {
+                VStack {
+                    Spacer()
+                    Text(toastMsg)
+                        .font(.footnote.weight(.medium))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.bottom, 100)
+                }
+            }
+        }
+        .statusBarHidden(AppSettings.shared.hideStatusBar && !showBars)
+        .onAppear { setupReader() }
+        .onDisappear { cleanupReader() }
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .menu: menuSheet
+            case .tts: ttsSheet
+            case .aiSummary: aiSummarySheet
+            case .aiStory: aiStorySheet
+            case .aiQuestion: aiQuestionSheet
+            case .pronDict: PronDictView()
+            }
+        }
+        .sheet(item: Binding(
+            get: { lookupText.map { LookupBox(text: $0) } },
+            set: { lookupText = $0?.text }
+        )) { box in
+            LookupSheetView(text: box.text)
+        }
+        .sheet(item: $editingHighlight) { hl in
+            HighlightEditSheet(highlight: hl) { updated in
+                AppDatabase.shared.upsertHighlight(updated)
+                reloadCurrentChapter(start: chapterFraction)
+            } onDelete: {
+                AppDatabase.shared.deleteHighlight(id: hl.id)
+                reloadCurrentChapter(start: chapterFraction)
+            }
+        }
+        .fullScreenCover(item: Binding(
+            get: { viewingImageURL.map { ImageBox(url: $0) } },
+            set: { viewingImageURL = $0?.url }
+        )) { box in
+            FullImageViewer(urlString: box.url)
+        }
+    }
+
+    // MARK: - Top & Bottom Bars
+
+    private var topBar: some View {
+        HStack(spacing: 12) {
+            Button {
+                cleanupReader()
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.headline)
+            }
+
+            Text(book?.title ?? "")
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+
+            Spacer()
+
+            Button {
+                startOrShowTts()
+            } label: {
+                Image(systemName: ReadAloudEngine.shared.isActive ? "headphones.circle.fill" : "headphones")
+                    .font(.title3)
+            }
+
+            if AiPrefs.shared.hasKey {
+                Menu {
+                    Button(prefs.translateEnabled && !prefs.pairView ? "✓ 번역만 보기" : "번역만 보기") {
+                        prefs.translateEnabled = true
+                        prefs.pairView = false
+                        Task { await translateAndReload() }
+                    }
+                    Button(prefs.translateEnabled && prefs.pairView ? "✓ 대역 보기 (원문+번역)" : "대역 보기 (원문+번역)") {
+                        prefs.translateEnabled = true
+                        prefs.pairView = true
+                        Task { await translateAndReload() }
+                    }
+                    Button(!prefs.translateEnabled ? "✓ 원문 보기" : "원문 보기") {
+                        prefs.translateEnabled = false
+                        translationMap = nil
+                        reloadCurrentChapter(start: chapterFraction)
+                    }
+                    Divider()
+                    Picker("번역 언어", selection: Binding(
+                        get: { prefs.translateLang },
+                        set: { prefs.translateLang = $0; if prefs.translateEnabled { Task { await translateAndReload() } } }
+                    )) {
+                        ForEach(TranslateLang.allCases) { l in
+                            Text(l.label).tag(l)
+                        }
+                    }
+                } label: {
+                    if isTranslating {
+                        ProgressView().scaleEffect(0.8)
+                    } else {
+                        Image(systemName: prefs.translateEnabled ? "globe.asia.australia.fill" : "globe")
+                            .font(.title3)
+                    }
+                }
+            }
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showBars = false
+                    showAaPanel = true
+                }
+            } label: {
+                Text("Aa")
+                    .font(.headline.weight(.bold))
+            }
+
+            Button {
+                activeSheet = .menu
+            } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.title3)
+            }
+        }
+        .foregroundStyle(resolvedTheme.fgColor)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(resolvedTheme.bgColor.opacity(0.95))
+        .overlay(alignment: .bottom) {
+            Divider().background(resolvedTheme.ruleColor)
+        }
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text(currentChapterTitle)
+                    .font(.caption)
+                    .lineLimit(1)
+                Spacer()
+                if prefs.mode == .page {
+                    Text("\(currentPage) / \(totalPages)쪽")
+                        .font(.caption.monospacedDigit())
+                } else {
+                    Text("\(Int((book?.progress ?? 0) * 100))%")
+                        .font(.caption.monospacedDigit())
+                }
+            }
+            .foregroundStyle(resolvedTheme.mutedColor)
+
+            if let pkg, !pkg.spine.isEmpty {
+                HStack(spacing: 12) {
+                    Button {
+                        if spineIndex > 0 { loadChapter(spineIndex - 1, start: 0) }
+                    } label: {
+                        Image(systemName: "backward.end.fill")
+                    }
+                    .disabled(spineIndex == 0)
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(spineIndex) },
+                            set: { v in
+                                let idx = Int(v.rounded())
+                                if idx != spineIndex { loadChapter(idx, start: 0) }
+                            }
+                        ),
+                        in: 0...Double(max(1, pkg.spine.count - 1))
+                    )
+                    .tint(resolvedTheme.accentColor)
+
+                    Button {
+                        if spineIndex + 1 < pkg.spine.count { loadChapter(spineIndex + 1, start: 0) }
+                    } label: {
+                        Image(systemName: "forward.end.fill")
+                    }
+                    .disabled(spineIndex + 1 >= pkg.spine.count)
+                }
+                .foregroundStyle(resolvedTheme.fgColor)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(resolvedTheme.bgColor.opacity(0.95))
+        .overlay(alignment: .top) {
+            Divider().background(resolvedTheme.ruleColor)
+        }
+    }
+
+    // MARK: - Aa Settings Card
+
+    private var aaCard: some View {
+        VStack(spacing: 14) {
+            Picker("", selection: $aaTab) {
+                Text("화면").tag(0)
+                Text("글자").tag(1)
+                Text("쪽").tag(2)
+            }
+            .pickerStyle(.segmented)
+
+            if aaTab == 0 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(ReaderTheme.allCases) { t in
+                            Button {
+                                prefs.theme = t
+                                let res = t.resolved(appDark: colorScheme == .dark)
+                                bridge.eval("window.Reader && window.Reader.setTheme(\(res.jsThemeObject), \(res.dark));")
+                            } label: {
+                                VStack(spacing: 4) {
+                                    Circle()
+                                        .fill(t.bgColor)
+                                        .frame(width: 34, height: 34)
+                                        .overlay(Circle().stroke(prefs.theme == t ? resolvedTheme.accentColor : Color.gray.opacity(0.35), lineWidth: prefs.theme == t ? 2.5 : 1))
+                                    Text(t.label)
+                                        .font(.caption2)
+                                        .foregroundStyle(resolvedTheme.fgColor)
+                                }
+                            }
+                        }
+                    }
+                }
+                Toggle("읽는 동안 화면 켜짐 유지", isOn: Binding(
+                    get: { AppSettings.shared.keepScreenOn },
+                    set: { AppSettings.shared.keepScreenOn = $0; UIApplication.shared.isIdleTimerDisabled = $0 }
+                ))
+                .font(.subheadline)
+                Toggle("상태바 숨기기", isOn: Binding(
+                    get: { AppSettings.shared.hideStatusBar },
+                    set: { AppSettings.shared.hideStatusBar = $0 }
+                ))
+                .font(.subheadline)
+            } else if aaTab == 1 {
+                HStack {
+                    Text("글꼴")
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { prefs.fontId },
+                        set: { prefs.fontId = $0; reloadCurrentChapter(start: chapterFraction) }
+                    )) {
+                        ForEach(FontManager.shared.all) { f in
+                            Text(f.label).tag(f.id)
+                        }
+                    }
+                }
+                HStack {
+                    Text("크기 (\(prefs.fontPx)px)")
+                    Spacer()
+                    Stepper("", value: Binding(
+                        get: { prefs.fontPx },
+                        set: { prefs.fontPx = $0; reloadCurrentChapter(start: chapterFraction) }
+                    ), in: 12...34)
+                    .labelsHidden()
+                }
+                HStack {
+                    Text("줄간격 (\(String(format: "%.1f", Float(prefs.lineHeight) / 10.0)))")
+                    Spacer()
+                    Stepper("", value: Binding(
+                        get: { prefs.lineHeight },
+                        set: { prefs.lineHeight = $0; reloadCurrentChapter(start: chapterFraction) }
+                    ), in: 13...24)
+                    .labelsHidden()
+                }
+                Picker("굵기", selection: Binding(
+                    get: { prefs.weight },
+                    set: { prefs.weight = $0; bridge.eval("window.Reader && window.Reader.setWeight(\($0));") }
+                )) {
+                    Text("보통").tag(0)
+                    Text("약간 굵게").tag(1)
+                    Text("굵게").tag(2)
+                }
+                .pickerStyle(.segmented)
+            } else {
+                Picker("보기 방식", selection: Binding(
+                    get: { prefs.mode },
+                    set: { prefs.mode = $0; reloadCurrentChapter(start: chapterFraction) }
+                )) {
+                    ForEach(ReaderMode.allCases, id: \.self) { m in
+                        Text(m.label).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if prefs.mode == .page {
+                    Picker("넘김 효과", selection: Binding(
+                        get: { prefs.turnStyle },
+                        set: { prefs.turnStyle = $0; bridge.eval("window.Reader && window.Reader.setTurn('\($0.rawValue)');") }
+                    )) {
+                        ForEach(TurnStyle.allCases, id: \.self) { ts in
+                            Text(ts.label).tag(ts)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                HStack {
+                    Text("좌우 여백 (\(prefs.marginH))")
+                    Spacer()
+                    Stepper("", value: Binding(
+                        get: { prefs.marginH },
+                        set: { prefs.marginH = $0; reloadCurrentChapter(start: chapterFraction) }
+                    ), in: 8...56, step: 4)
+                    .labelsHidden()
+                }
+
+                Toggle("출판사 스타일 사용", isOn: Binding(
+                    get: { prefs.publisherStyle },
+                    set: { prefs.publisherStyle = $0; reloadCurrentChapter(start: chapterFraction) }
+                ))
+                .font(.subheadline)
+            }
+        }
+        .padding(18)
+        .background(resolvedTheme.bgColor)
+        .foregroundStyle(resolvedTheme.fgColor)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(radius: 12)
+        .padding()
+    }
+
+    // MARK: - Menu Sheet (TOC, Search, Bookmarks, Highlights, AI)
+
+    private var menuSheet: some View {
+        NavigationStack {
+            List {
+                if AiPrefs.shared.hasKey {
+                    Section("AI 읽기 도우미") {
+                        Button {
+                            activeSheet = .aiSummary
+                        } label: {
+                            Label("이 장 요약", systemImage: "sparkles")
+                        }
+                        Button {
+                            activeSheet = .aiStory
+                        } label: {
+                            Label("여기까지 줄거리", systemImage: "text.book.closed")
+                        }
+                        Button {
+                            activeSheet = .aiQuestion
+                        } label: {
+                            Label("읽은 데까지로 묻기", systemImage: "bubble.left.and.bubble.right")
+                        }
+                    }
+                }
+
+                Section("목차 (\(pkg?.toc.count ?? 0))") {
+                    if let toc = pkg?.toc, !toc.isEmpty {
+                        ForEach(toc) { item in
+                            Button {
+                                if let idx = pkg?.spineIndex(of: item.path), idx >= 0 {
+                                    anchorId = item.fragment
+                                    loadChapter(idx, start: 0)
+                                    activeSheet = nil
+                                }
+                            } label: {
+                                HStack {
+                                    Text(item.title)
+                                        .padding(.leading, CGFloat(item.level * 12))
+                                    Spacer()
+                                    if pkg?.spineIndex(of: item.path) == spineIndex {
+                                        Image(systemName: "bookmark.circle.fill").foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                            }
+                        }
+                    } else if let spine = pkg?.spine {
+                        ForEach(Array(spine.enumerated()), id: \.offset) { idx, _ in
+                            Button("제 \(idx + 1)장") {
+                                loadChapter(idx, start: 0)
+                                activeSheet = nil
+                            }
+                        }
+                    }
+                }
+
+                Section("본문 검색") {
+                    HStack {
+                        TextField("검색어 입력", text: $searchQuery)
+                            .onSubmit { runBookSearch() }
+                        Button("검색") { runBookSearch() }
+                    }
+                    ForEach(Array(searchResults.enumerated()), id: \.offset) { _, res in
+                        Button {
+                            findQuery = searchQuery
+                            findNth = res.nth
+                            loadChapter(res.spine, start: 0)
+                            activeSheet = nil
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(res.chapterTitle).font(.caption).foregroundStyle(.secondary)
+                                Text(res.snippet).font(.subheadline).lineLimit(2)
+                            }
+                        }
+                    }
+                }
+
+                Section("책갈피 (\(AppDatabase.shared.bookmarks(for: bookId).count))") {
+                    ForEach(AppDatabase.shared.bookmarks(for: bookId)) { bm in
+                        Button {
+                            loadChapter(bm.spineIndex, start: bm.fraction)
+                            activeSheet = nil
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(bm.snippet.isEmpty ? "책갈피" : bm.snippet).lineLimit(2)
+                                Text("\(bm.spineIndex + 1)장 · \(Int(bm.fraction * 100))%").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                Section("하이라이트 (\(AppDatabase.shared.highlights(for: bookId).count))") {
+                    ForEach(AppDatabase.shared.highlights(for: bookId)) { hl in
+                        Button {
+                            focusHighlightId = hl.id
+                            loadChapter(hl.spineIndex, start: 0)
+                            activeSheet = nil
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(hl.text).lineLimit(2)
+                                if let note = hl.note, !note.isEmpty {
+                                    Text(note).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("읽기 관리") {
+                    Button(book?.isFinished == true ? "다 읽음 해제" : "다 읽음으로 표시") {
+                        let next: Int64? = (book?.isFinished == true) ? nil : Int64(Date().timeIntervalSince1970 * 1000)
+                        AppDatabase.shared.setFinished(bookId: bookId, finishedAt: next)
+                        book = AppDatabase.shared.getBook(bookId)
+                        activeSheet = nil
+                    }
+                }
+            }
+            .navigationTitle("이동 및 도구")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("닫기") { activeSheet = nil }
+                }
+            }
+        }
+    }
+
+    // MARK: - TTS Sheet
+
+    private var ttsSheet: some View {
+        NavigationStack {
+            Form {
+                Section("재생 속도 및 높낮이") {
+                    HStack {
+                        Text("빠르기: \(String(format: "%.2fx", ReadAloudEngine.shared.rate))")
+                        Slider(value: Binding(
+                            get: { ReadAloudEngine.shared.rate },
+                            set: { ReadAloudEngine.shared.rate = $0 }
+                        ), in: 0.5...2.0, step: 0.05)
+                    }
+                    Picker("문장 사이 쉬기", selection: Binding(
+                        get: { ReadAloudEngine.shared.pauseLevel },
+                        set: { ReadAloudEngine.shared.pauseLevel = $0 }
+                    )) {
+                        Text("없음").tag(0)
+                        Text("짧게").tag(1)
+                        Text("보통").tag(2)
+                        Text("길게").tag(3)
+                    }
+                    Toggle("소리 내 읽는 동안 스크롤 보기", isOn: Binding(
+                        get: { ReadAloudEngine.shared.scrollWhileAloud },
+                        set: { ReadAloudEngine.shared.scrollWhileAloud = $0 }
+                    ))
+                }
+
+                Section("수면 타이머") {
+                    HStack {
+                        ForEach([0, 15, 30, 45, 60], id: \.self) { mins in
+                            Button(mins == 0 ? "끔" : "\(mins)분") {
+                                ReadAloudEngine.shared.setSleepTimer(minutes: mins)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+
+                Section("목소리 선택") {
+                    Picker("시스템 목소리", selection: Binding(
+                        get: { ReadAloudEngine.shared.selectedVoiceId },
+                        set: { ReadAloudEngine.shared.selectedVoiceId = $0 }
+                    )) {
+                        Text("기본 한국어").tag("")
+                        ForEach(ReadAloudEngine.shared.availableSystemVoices(), id: \.identifier) { v in
+                            Text("\(v.name) (\(v.language))").tag(v.identifier)
+                        }
+                    }
+                }
+
+                Section("Azure AI 음성 (선택)") {
+                    Toggle("Azure 신경망 음성 사용", isOn: Binding(
+                        get: { ReadAloudEngine.shared.useAzure },
+                        set: { ReadAloudEngine.shared.useAzure = $0 }
+                    ))
+                    SecureField("Azure Speech Key", text: Binding(
+                        get: { ReadAloudEngine.shared.azureKey },
+                        set: { ReadAloudEngine.shared.azureKey = $0 }
+                    ))
+                    TextField("리전 (예: koreacentral)", text: Binding(
+                        get: { ReadAloudEngine.shared.azureRegion },
+                        set: { ReadAloudEngine.shared.azureRegion = $0 }
+                    ))
+                    TextField("음성 이름 (예: ko-KR-SunHiNeural)", text: Binding(
+                        get: { ReadAloudEngine.shared.azureVoice },
+                        set: { ReadAloudEngine.shared.azureVoice = $0 }
+                    ))
+                }
+
+                Section {
+                    Button("발음 사전 관리") {
+                        activeSheet = .pronDict
+                    }
+                }
+            }
+            .navigationTitle("소리 내 읽기 설정")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("닫기") { activeSheet = nil }
+                }
+            }
+        }
+    }
+
+    // MARK: - AI Sheets
+
+    private var aiSummarySheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if aiBusy {
+                        ProgressView("이 장을 요약하는 중...")
+                    } else if let aiError {
+                        Text(aiError).foregroundStyle(.red)
+                    } else if !summaryText.isEmpty {
+                        Text(summaryText).textSelection(.enabled)
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("이 장 요약")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("다시 요약") { Task { await generateSummary(force: true) } }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("닫기") { activeSheet = nil }
+                }
+            }
+            .task { await generateSummary(force: false) }
+        }
+    }
+
+    private var aiStorySheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if aiBusy {
+                        ProgressView("여기까지 줄거리를 정리하는 중...")
+                    } else if let aiError {
+                        Text(aiError).foregroundStyle(.red)
+                    } else if !storyText.isEmpty {
+                        Text(storyText).textSelection(.enabled)
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("여기까지 줄거리")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("닫기") { activeSheet = nil }
+                }
+            }
+            .task { await generateStorySoFar() }
+        }
+    }
+
+    private var aiQuestionSheet: some View {
+        NavigationStack {
+            VStack {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(qaTurns) { t in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Q. \(t.question)").font(.subheadline.bold())
+                                Text(t.answer).font(.body).textSelection(.enabled)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        if aiBusy { ProgressView("답변 생성 중...") }
+                        if let aiError { Text(aiError).foregroundStyle(.red) }
+                    }
+                    .padding()
+                }
+                HStack {
+                    TextField("읽은 데까지로 궁금한 점을 물어보세요", text: $qaInput)
+                        .textFieldStyle(.roundedBorder)
+                    Button("묻기") {
+                        Task { await askBookQuestion() }
+                    }
+                    .disabled(qaInput.trimmingCharacters(in: .whitespaces).isEmpty || aiBusy)
+                }
+                .padding()
+            }
+            .navigationTitle("읽은 데까지로 묻기")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("닫기") { activeSheet = nil }
+                }
+            }
+        }
+    }
+
+    // MARK: - Logic
+
+    private func setupReader() {
+        let b = AppDatabase.shared.getBook(bookId)
+        book = b
+        pkg = BookStore.shared.loadEpubPackage(bookId: bookId)
+        spineIndex = min(max(0, b?.spineIndex ?? 0), max(0, (pkg?.spine.count ?? 1) - 1))
+        chapterFraction = b?.chapterFraction ?? 0
+
+        if AppSettings.shared.keepScreenOn {
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
+
+        setupBridgeCallbacks()
+        loadChapter(spineIndex, start: chapterFraction)
+
+        // Reading time tracker
+        timeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
+            if Date().timeIntervalSince(lastActiveTime) < 180 {
+                let df = DateFormatter()
+                df.dateFormat = "yyyy-MM-dd"
+                AppDatabase.shared.addReadingSeconds(day: df.string(from: Date()), bookId: bookId, add: 5)
+            }
+        }
+
+        // KoSync Pull
+        Task {
+            if let acc = KoSyncService.shared.account(), let doc = b?.kosyncDoc,
+               let remote = await KoSyncService.shared.pull(account: acc, document: doc),
+               let pct = remote.percentage,
+               KoSyncService.shared.isNewerElsewhere(remote, localLastReadAt: b?.lastReadAt, differs: abs(pct - (b?.progress ?? 0)) > 0.01) {
+                KoSyncService.shared.clearAhead(bookId: bookId)
+                jumpToOverallFraction(pct)
+                showToast("다른 기기 위치(\(Int(pct * 100))%)로 이동했습니다")
+            }
+        }
+    }
+
+    private func cleanupReader() {
+        timeTimer?.invalidate()
+        timeTimer = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+        saveCurrentPlace()
+        if let b = AppDatabase.shared.getBook(bookId) {
+            KoSyncService.shared.pushInBackground(document: b.kosyncDoc, progress: "\(spineIndex):\(chapterFraction)", percentage: b.progress)
+        }
+    }
+
+    private func setupBridgeCallbacks() {
+        bridge.onPage = { cur, tot in
+            self.currentPage = cur
+            self.totalPages = tot
+            self.lastActiveTime = Date()
+        }
+        bridge.onProgress = { frac, atEnd in
+            self.chapterFraction = frac
+            self.lastActiveTime = Date()
+            self.saveCurrentPlace(atEnd: atEnd)
+        }
+        bridge.onTapCenter = {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                self.showBars.toggle()
+            }
+        }
+        bridge.onAddHighlight = { id, text, color, anchor in
+            let hl = HighlightEntity(
+                id: id, bookId: bookId, spineIndex: spineIndex, text: text,
+                color: color, anchor: anchor, note: nil,
+                createdAt: Int64(Date().timeIntervalSince1970 * 1000)
+            )
+            AppDatabase.shared.upsertHighlight(hl)
+            self.showToast("하이라이트 저장됨")
+        }
+        bridge.onTapHighlight = { id in
+            if let hl = AppDatabase.shared.highlights(for: bookId).first(where: { $0.id == id }) {
+                self.editingHighlight = hl
+            }
+        }
+        bridge.onLookup = { text in
+            self.lookupText = text
+        }
+        bridge.onOpenImage = { src in
+            self.viewingImageURL = src
+        }
+        bridge.onEdge = { dir, _ in
+            guard let pkg else { return }
+            if dir > 0 {
+                if spineIndex + 1 < pkg.spine.count {
+                    loadChapter(spineIndex + 1, start: 0)
+                } else {
+                    showToast("마지막 장입니다")
+                }
+            } else {
+                if spineIndex > 0 {
+                    loadChapter(spineIndex - 1, start: 1)
+                }
+            }
+        }
+        bridge.onLink = { urlStr in
+            if urlStr.hasPrefix("http://") || urlStr.hasPrefix("https://"), let u = URL(string: urlStr) {
+                UIApplication.shared.open(u)
+            }
+        }
+        bridge.onCopy = { _ in
+            self.showToast("복사되었습니다")
+        }
+    }
+
+    private func loadChapter(_ index: Int, start: Float) {
+        guard let pkg, index >= 0, index < pkg.spine.count else { return }
+        spineIndex = index
+        chapterFraction = start
+        let item = pkg.spine[index]
+        let doc = ChapterLoader.load(bookId: bookId, path: item.path)
+        let theme = resolvedTheme
+        let fontOpt = FontManager.shared.option(for: prefs.fontId)
+        let fontCssHref = FontManager.shared.cssHref(for: prefs.fontId)
+
+        if prefs.translateEnabled {
+            translationMap = AiCacheStore.getTranslation(bookId: bookId, spineIndex: index, lang: prefs.translateLang)
+            if translationMap == nil && AiPrefs.shared.hasKey {
+                Task { await translateAndReload() }
+            }
+        } else {
+            translationMap = nil
+        }
+
+        let hls = AppDatabase.shared.highlights(for: bookId, spineIndex: index).map {
+            PageHighlight(id: $0.id, text: $0.text, color: $0.color, anchor: $0.anchor)
+        }
+
+        let cfg = ReaderJSConfig(
+            paged: prefs.mode == .page,
+            fontPx: prefs.fontPx,
+            lineHeight: Float(prefs.lineHeight) / 10.0,
+            start: start,
+            anchor: anchorId,
+            padTop: AppSettings.shared.hideStatusBar ? 24 : 44,
+            padBottom: 30,
+            padLeft: prefs.marginH,
+            padRight: prefs.marginH,
+            turn: prefs.turnStyle.rawValue,
+            fontFamily: fontOpt.cssFamily,
+            highlights: hls,
+            focus: focusHighlightId,
+            find: findQuery,
+            findNth: findNth,
+            animate: prefs.turnStyle != .none && !AppSettings.shared.eInkMode,
+            spread: false,
+            weight: prefs.weight,
+            colors: ReaderHtmlBuilder.highlightColors,
+            docUrl: doc.url,
+            head: AppSettings.shared.showHead ? currentChapterTitle : "",
+            headShow: AppSettings.shared.showHead,
+            hasPrev: index > 0,
+            hasNext: index + 1 < pkg.spine.count,
+            liftHeads: prefs.liftHeads,
+            tr: prefs.translateEnabled ? translationMap : nil,
+            pair: prefs.pairView,
+            bookLang: pkg.language,
+            trLang: prefs.translateLang.rawValue
+        )
+
+        anchorId = nil
+        focusHighlightId = nil
+        findQuery = nil
+
+        htmlContent = ReaderHtmlBuilder.build(
+            doc: doc,
+            config: cfg,
+            fontCssHref: fontCssHref,
+            publisherStyle: prefs.publisherStyle,
+            theme: theme
+        )
+        baseURL = URL(string: doc.url)
+        loadToken = UUID().uuidString
+        saveCurrentPlace()
+    }
+
+    private func reloadCurrentChapter(start: Float) {
+        loadChapter(spineIndex, start: start)
+    }
+
+    private func saveCurrentPlace(atEnd: Bool = false) {
+        guard let pkg else { return }
+        let overall = pkg.overall(index: spineIndex, fraction: chapterFraction)
+        AppDatabase.shared.savePosition(bookId: bookId, spineIndex: spineIndex, fraction: chapterFraction, progress: overall)
+        if atEnd && spineIndex + 1 == pkg.spine.count {
+            AppDatabase.shared.setFinished(bookId: bookId, finishedAt: Int64(Date().timeIntervalSince1970 * 1000))
+        }
+        book = AppDatabase.shared.getBook(bookId)
+    }
+
+    private func jumpToOverallFraction(_ pct: Float) {
+        guard let pkg, !pkg.spine.isEmpty else { return }
+        let targetChars = Double(pkg.totalChars) * Double(max(0, min(1, pct)))
+        var acc: Double = 0
+        for (i, sp) in pkg.spine.enumerated() {
+            let len = Double(max(1, sp.chars))
+            if acc + len >= targetChars || i == pkg.spine.count - 1 {
+                let frac = Float(max(0, min(1, (targetChars - acc) / len)))
+                loadChapter(i, start: frac)
+                return
+            }
+            acc += len
+        }
+    }
+
+    private var hasBookmarkHere: Bool {
+        AppDatabase.shared.bookmarks(for: bookId).contains {
+            $0.spineIndex == spineIndex && abs($0.fraction - chapterFraction) < 0.03
+        }
+    }
+
+    private func toggleCornerBookmark() {
+        if let existing = AppDatabase.shared.bookmarks(for: bookId).first(where: {
+            $0.spineIndex == spineIndex && abs($0.fraction - chapterFraction) < 0.03
+        }) {
+            AppDatabase.shared.deleteBookmark(id: existing.id)
+            showToast("책갈피 삭제됨")
+        } else {
+            let bm = BookmarkEntity(
+                id: UUID().uuidString,
+                bookId: bookId,
+                spineIndex: spineIndex,
+                fraction: chapterFraction,
+                snippet: "\(currentChapterTitle) (\(currentPage)/\(totalPages)쪽)",
+                createdAt: Int64(Date().timeIntervalSince1970 * 1000)
+            )
+            AppDatabase.shared.upsertBookmark(bm)
+            showToast("책갈피 추가됨")
+        }
+    }
+
+    private func startOrShowTts() {
+        if ReadAloudEngine.shared.isActive {
+            activeSheet = .tts
+            return
+        }
+        guard let pkg, spineIndex < pkg.spine.count else { return }
+        let doc = ChapterLoader.load(bookId: bookId, path: pkg.spine[spineIndex].path)
+        ReadAloudEngine.shared.onFinishChapter = {
+            if spineIndex + 1 < pkg.spine.count {
+                loadChapter(spineIndex + 1, start: 0)
+                let nextDoc = ChapterLoader.load(bookId: bookId, path: pkg.spine[spineIndex].path)
+                ReadAloudEngine.shared.start(bookTitle: book?.title ?? "", chapterTitle: currentChapterTitle, html: nextDoc.bodyHtml, startIndex: 0)
+            } else {
+                ReadAloudEngine.shared.stop()
+            }
+        }
+        ReadAloudEngine.shared.start(bookTitle: book?.title ?? "", chapterTitle: currentChapterTitle, html: doc.bodyHtml, startIndex: 0)
+    }
+
+    private func runBookSearch() {
+        guard let pkg else { return }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { searchResults = []; return }
+        var hits: [(Int, String, String, Int)] = []
+        for (i, sp) in pkg.spine.enumerated() {
+            let doc = ChapterLoader.load(bookId: bookId, path: sp.path)
+            let plain = ChapterText.extract(fromHtml: doc.bodyHtml)
+            var searchStart = plain.startIndex
+            var nth = 0
+            while let range = plain.range(of: q, options: .caseInsensitive, range: searchStart..<plain.endIndex) {
+                let snipStart = plain.index(range.lowerBound, offsetBy: -20, limitedBy: plain.startIndex) ?? plain.startIndex
+                let snipEnd = plain.index(range.upperBound, offsetBy: 40, limitedBy: plain.endIndex) ?? plain.endIndex
+                let snip = String(plain[snipStart..<snipEnd]).replacingOccurrences(of: "\n", with: " ")
+                let chapName = pkg.toc.first(where: { $0.path == sp.path })?.title ?? "제 \(i + 1)장"
+                hits.append((i, chapName, snip, nth))
+                nth += 1
+                searchStart = range.upperBound
+                if hits.count >= 100 { break }
+            }
+            if hits.count >= 100 { break }
+        }
+        searchResults = hits
+    }
+
+    // MARK: - AI Tasks
+
+    private func translateAndReload() async {
+        guard let pkg, spineIndex < pkg.spine.count, let cfg = AiPrefs.shared.currentConfig() else {
+            showToast("설정 › AI 연결에서 키를 먼저 등록하세요")
+            return
+        }
+        let lang = prefs.translateLang
+        if let cached = AiCacheStore.getTranslation(bookId: bookId, spineIndex: spineIndex, lang: lang) {
+            translationMap = cached
+            reloadCurrentChapter(start: chapterFraction)
+            return
+        }
+        isTranslating = true
+        defer { isTranslating = false }
+        do {
+            let doc = ChapterLoader.load(bookId: bookId, path: pkg.spine[spineIndex].path)
+            let paras = ChapterTranslator.paragraphs(fromHtml: doc.bodyHtml, lang: lang)
+            let result = try await ChapterTranslator.translate(paragraphs: paras, existing: [:], lang: lang, config: cfg) { done, tot in
+                Task { @MainActor in self.translateProgressText = "\(done)/\(tot)" }
+            }
+            AiCacheStore.saveTranslation(bookId: bookId, spineIndex: spineIndex, lang: lang, map: result)
+            await MainActor.run {
+                self.translationMap = result
+                self.reloadCurrentChapter(start: self.chapterFraction)
+            }
+        } catch {
+            showToast(error.localizedDescription)
+        }
+    }
+
+    private func generateSummary(force: Bool) async {
+        guard let pkg, spineIndex < pkg.spine.count, let cfg = AiPrefs.shared.currentConfig() else {
+            aiError = "설정에서 AI API 키를 먼저 등록하세요."
+            return
+        }
+        let lang = prefs.answerLang
+        if !force, let cached = AiCacheStore.getSummary(bookId: bookId, spineIndex: spineIndex, lang: lang) {
+            summaryText = cached
+            return
+        }
+        aiBusy = true; aiError = nil
+        defer { aiBusy = false }
+        do {
+            let doc = ChapterLoader.load(bookId: bookId, path: pkg.spine[spineIndex].path)
+            let text = ChapterText.extract(fromHtml: doc.bodyHtml)
+            let res = try await ChapterSummarizer.summarize(text: text, lang: lang, config: cfg)
+            AiCacheStore.saveSummary(bookId: bookId, spineIndex: spineIndex, lang: lang, text: res)
+            summaryText = res
+        } catch {
+            aiError = error.localizedDescription
+        }
+    }
+
+    private func generateStorySoFar() async {
+        guard let pkg, spineIndex < pkg.spine.count, let cfg = AiPrefs.shared.currentConfig() else {
+            aiError = "설정에서 AI API 키를 먼저 등록하세요."
+            return
+        }
+        aiBusy = true; aiError = nil
+        defer { aiBusy = false }
+        do {
+            let lang = prefs.answerLang
+            var earlier: [String] = []
+            for i in 0..<spineIndex {
+                if let cached = AiCacheStore.getSummary(bookId: bookId, spineIndex: i, lang: lang) {
+                    earlier.append(cached)
+                } else {
+                    let d = ChapterLoader.load(bookId: bookId, path: pkg.spine[i].path)
+                    let t = ChapterText.extract(fromHtml: d.bodyHtml)
+                    if !t.isEmpty {
+                        let s = try await ChapterSummarizer.summarize(text: t, lang: lang, config: cfg)
+                        AiCacheStore.saveSummary(bookId: bookId, spineIndex: i, lang: lang, text: s)
+                        earlier.append(s)
+                    }
+                }
+            }
+            let curDoc = ChapterLoader.load(bookId: bookId, path: pkg.spine[spineIndex].path)
+            let curHere = ChapterText.upTo(text: ChapterText.extract(fromHtml: curDoc.bodyHtml), fraction: chapterFraction)
+            storyText = try await ChapterSummarizer.storySoFar(earlierSummaries: earlier, currentHere: curHere, lang: lang, config: cfg)
+        } catch {
+            aiError = error.localizedDescription
+        }
+    }
+
+    private func askBookQuestion() async {
+        guard let pkg, spineIndex < pkg.spine.count, let cfg = AiPrefs.shared.currentConfig() else {
+            aiError = "설정에서 AI API 키를 먼저 등록하세요."
+            return
+        }
+        let q = qaInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        qaInput = ""
+        aiBusy = true; aiError = nil
+        defer { aiBusy = false }
+        do {
+            let lang = prefs.answerLang
+            let curDoc = ChapterLoader.load(bookId: bookId, path: pkg.spine[spineIndex].path)
+            let curHere = ChapterText.upTo(text: ChapterText.extract(fromHtml: curDoc.bodyHtml), fraction: chapterFraction)
+            let ans = try await ChapterSummarizer.askQuestion(story: storyText, here: curHere, history: qaTurns, question: q, lang: lang, config: cfg)
+            qaTurns.append(BookQuestionTurn(question: q, answer: ans))
+        } catch {
+            aiError = error.localizedDescription
+        }
+    }
+
+    private func showToast(_ msg: String) {
+        toastMsg = msg
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            if toastMsg == msg { toastMsg = nil }
+        }
+    }
+}
+
+// MARK: - Supporting Views
+
+private struct LookupBox: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
+private struct ImageBox: Identifiable {
+    let id = UUID()
+    let url: String
+}
+
+struct ReadAloudOverlayBar: View {
+    let theme: ReaderTheme
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Button { ReadAloudEngine.shared.prevSentence() } label: {
+                Image(systemName: "backward.fill")
+            }
+            Button { ReadAloudEngine.shared.togglePlayPause() } label: {
+                Image(systemName: ReadAloudEngine.shared.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.title3)
+            }
+            Button { ReadAloudEngine.shared.nextSentence() } label: {
+                Image(systemName: "forward.fill")
+            }
+            Text("\(ReadAloudEngine.shared.currentSentenceIndex + 1)/\(max(1, ReadAloudEngine.shared.totalSentences))")
+                .font(.caption.monospacedDigit())
+            Button { onOpenSettings() } label: {
+                Image(systemName: "slider.horizontal.3")
+            }
+            Button { ReadAloudEngine.shared.stop() } label: {
+                Image(systemName: "xmark")
+            }
+        }
+        .foregroundStyle(theme.fgColor)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(theme.bgColor.opacity(0.95), in: Capsule())
+        .overlay(Capsule().stroke(theme.ruleColor, lineWidth: 1))
+        .shadow(radius: 6)
+    }
+}
+
+struct LookupSheetView: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("선택한 글") {
+                    Text(text).textSelection(.enabled)
+                }
+                Section("사전 · 번역 찾아보기") {
+                    lookupButton("파파고 번역", url: "https://papago.naver.com/?sk=auto&tk=ko&st=\(encoded)")
+                    lookupButton("구글 번역", url: "https://translate.google.com/?sl=auto&tl=ko&text=\(encoded)")
+                    lookupButton("네이버 국어/영어사전", url: "https://dict.naver.com/search.dict?query=\(encoded)")
+                    lookupButton("위키백과", url: "https://ko.wikipedia.org/wiki/Special:Search?search=\(encoded)")
+                    Button("클립보드 복사") {
+                        UIPasteboard.general.string = text
+                        dismiss()
+                    }
+                }
+            }
+            .navigationTitle("찾아보기")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("닫기") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private var encoded: String {
+        text.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+    }
+
+    private func lookupButton(_ title: String, url: String) -> some View {
+        Button(title) {
+            if let u = URL(string: url) { UIApplication.shared.open(u) }
+        }
+    }
+}
+
+struct HighlightEditSheet: View {
+    @State var highlight: HighlightEntity
+    let onSave: (HighlightEntity) -> Void
+    let onDelete: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("원문") {
+                    Text(highlight.text)
+                }
+                Section("색상") {
+                    HStack(spacing: 14) {
+                        ForEach(ReaderHtmlBuilder.highlightColors, id: \.self) { hex in
+                            Circle()
+                                .fill(Color(cssHex: hex) ?? .yellow)
+                                .frame(width: 30, height: 30)
+                                .overlay(Circle().stroke(highlight.color == hex ? Color.primary : .clear, lineWidth: 2))
+                                .onTapGesture { highlight.color = hex }
+                        }
+                    }
+                }
+                Section("메모") {
+                    TextEditor(text: Binding(
+                        get: { highlight.note ?? "" },
+                        set: { highlight.note = $0 }
+                    ))
+                    .frame(minHeight: 100)
+                }
+                Section {
+                    Button("하이라이트 삭제", role: .destructive) {
+                        onDelete()
+                        dismiss()
+                    }
+                }
+            }
+            .navigationTitle("하이라이트 편집")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("취소") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("저장") {
+                        onSave(highlight)
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct FullImageViewer: View {
+    let urlString: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale: CGFloat = 1.0
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            if let img = loadLocalImage() {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFit()
+                    .scaleEffect(scale)
+                    .gesture(MagnificationGesture().onChanged { scale = max(1, min(4, $0)) })
+                    .onTapGesture(count: 2) { scale = scale > 1 ? 1 : 2 }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title)
+                    .foregroundStyle(.white)
+                    .padding()
+            }
+        }
+    }
+
+    private func loadLocalImage() -> UIImage? {
+        guard let u = URL(string: urlString), u.scheme == "ogreader" else { return nil }
+        let path = u.path
+        if path.hasPrefix("/books/") {
+            let rel = String(path.dropFirst("/books/".count))
+            return UIImage(contentsOfFile: BookStore.shared.root.appendingPathComponent(rel).path)
+        }
+        return nil
+    }
+}
+
+struct PronDictView: View {
+    @State private var word = ""
+    @State private var reading = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("새 발음 추가") {
+                    TextField("원래 단어 (예: Ⅲ)", text: $word)
+                    TextField("읽을 소리 (예: 삼)", text: $reading)
+                    Button("추가") {
+                        let w = word.trimmingCharacters(in: .whitespaces)
+                        let r = reading.trimmingCharacters(in: .whitespaces)
+                        if !w.isEmpty && !r.isEmpty {
+                            AppDatabase.shared.upsertPron(PronEntity(word: w, reading: r, updatedAt: Int64(Date().timeIntervalSince1970 * 1000)))
+                            word = ""; reading = ""
+                        }
+                    }
+                }
+                Section("등록된 발음") {
+                    ForEach(AppDatabase.shared.pronEntries) { e in
+                        HStack {
+                            Text(e.word).bold()
+                            Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                            Text(e.reading)
+                        }
+                    }
+                    .onDelete { idx in
+                        for i in idx {
+                            AppDatabase.shared.deletePron(word: AppDatabase.shared.pronEntries[i].word)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("발음 사전")
+        }
+    }
+}

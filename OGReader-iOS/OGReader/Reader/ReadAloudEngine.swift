@@ -1,0 +1,350 @@
+import AVFoundation
+import CryptoKit
+import Foundation
+import MediaPlayer
+import Observation
+
+@Observable
+final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
+    static let shared = ReadAloudEngine()
+
+    private let defaults = UserDefaults.standard
+    private let synthesizer = AVSpeechSynthesizer()
+    private var azurePlayer: AVAudioPlayer?
+
+    private(set) var isActive = false
+    private(set) var isPlaying = false
+    private(set) var bookTitle = ""
+    private(set) var chapterTitle = ""
+    private(set) var currentSentenceIndex = 0
+    private(set) var totalSentences = 0
+    private(set) var statusError: String?
+    private(set) var sleepAt: Date?
+
+    var rate: Float {
+        didSet {
+            let clamped = max(0.5, min(2.0, rate))
+            if rate != clamped { rate = clamped; return }
+            defaults.set(clamped, forKey: "tts_rate")
+            azurePlayer?.rate = clamped
+        }
+    }
+    var pitch: Float {
+        didSet { defaults.set(pitch, forKey: "tts_pitch") }
+    }
+    var selectedVoiceId: String {
+        didSet { defaults.set(selectedVoiceId, forKey: "tts_voice_id") }
+    }
+    var useAzure: Bool {
+        didSet { defaults.set(useAzure, forKey: "tts_azure_on") }
+    }
+    var azureRegion: String {
+        didSet { defaults.set(azureRegion, forKey: "tts_azure_region") }
+    }
+    var azureVoice: String {
+        didSet { defaults.set(azureVoice, forKey: "tts_azure_voice") }
+    }
+    var scrollWhileAloud: Bool {
+        didSet { defaults.set(scrollWhileAloud, forKey: "tts_scroll_while") }
+    }
+    var pauseLevel: Int {
+        didSet { defaults.set(pauseLevel, forKey: "tts_pause_level") }
+    }
+
+    var onFinishChapter: (() -> Void)?
+    var onHighlightSentence: ((Int) -> Void)?
+
+    private var sentences: [String] = []
+    private var sleepTimer: Timer?
+    private var stepTask: Task<Void, Never>?
+
+    private override init() {
+        self.rate = defaults.object(forKey: "tts_rate") as? Float ?? 1.0
+        self.pitch = defaults.object(forKey: "tts_pitch") as? Float ?? 1.0
+        self.selectedVoiceId = defaults.string(forKey: "tts_voice_id") ?? ""
+        self.useAzure = defaults.bool(forKey: "tts_azure_on")
+        self.azureRegion = defaults.string(forKey: "tts_azure_region") ?? "koreacentral"
+        self.azureVoice = defaults.string(forKey: "tts_azure_voice") ?? "ko-KR-SunHiNeural"
+        self.scrollWhileAloud = defaults.bool(forKey: "tts_scroll_while")
+        self.pauseLevel = defaults.object(forKey: "tts_pause_level") as? Int ?? 2
+        super.init()
+        synthesizer.delegate = self
+    }
+
+    var azureKey: String {
+        get { SecureStore.shared.get("azure_tts_key") ?? "" }
+        set { SecureStore.shared.put("azure_tts_key", newValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    var hasAzureKey: Bool { !azureKey.isEmpty }
+
+    func availableSystemVoices() -> [AVSpeechSynthesisVoice] {
+        let all = AVSpeechSynthesisVoice.speechVoices()
+        let ko = all.filter { $0.language.hasPrefix("ko") }
+        let others = all.filter { !$0.language.hasPrefix("ko") && ($0.language.hasPrefix("en") || $0.language.hasPrefix("ja")) }
+        return ko + others
+    }
+
+    func start(bookTitle: String, chapterTitle: String, html: String, startIndex: Int = 0) {
+        stopSpeakingOnly()
+        self.bookTitle = bookTitle
+        self.chapterTitle = chapterTitle
+        self.sentences = extractSentences(fromHtml: html)
+        self.totalSentences = sentences.count
+        self.currentSentenceIndex = max(0, min(startIndex, max(0, sentences.count - 1)))
+        self.isActive = true
+        self.isPlaying = true
+        self.statusError = nil
+        configureAudioSession()
+        updateNowPlaying()
+        speakCurrent()
+    }
+
+    func togglePlayPause() {
+        guard isActive else { return }
+        if isPlaying {
+            isPlaying = false
+            stopSpeakingOnly()
+        } else {
+            isPlaying = true
+            speakCurrent()
+        }
+        updateNowPlaying()
+    }
+
+    func nextSentence() {
+        guard isActive, currentSentenceIndex + 1 < sentences.count else { return }
+        currentSentenceIndex += 1
+        if isPlaying { speakCurrent() }
+    }
+
+    func prevSentence() {
+        guard isActive, currentSentenceIndex > 0 else { return }
+        currentSentenceIndex -= 1
+        if isPlaying { speakCurrent() }
+    }
+
+    func stop() {
+        isActive = false
+        isPlaying = false
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepAt = nil
+        stopSpeakingOnly()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    func setSleepTimer(minutes: Int) {
+        sleepTimer?.invalidate()
+        if minutes <= 0 {
+            sleepAt = nil
+            return
+        }
+        let target = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        sleepAt = target
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(minutes * 60), repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                self?.isPlaying = false
+                self?.stopSpeakingOnly()
+                self?.sleepAt = nil
+            }
+        }
+    }
+
+    private func stopSpeakingOnly() {
+        stepTask?.cancel()
+        stepTask = nil
+        if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
+        azurePlayer?.stop()
+        azurePlayer = nil
+    }
+
+    private func configureAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.allowBluetooth, .allowBluetoothA2DP])
+        try? session.setActive(true)
+    }
+
+    private func speakCurrent() {
+        stopSpeakingOnly()
+        guard isPlaying, currentSentenceIndex < sentences.count else {
+            if isPlaying && currentSentenceIndex >= sentences.count {
+                onFinishChapter?()
+            }
+            return
+        }
+
+        let raw = sentences[currentSentenceIndex]
+        let text = normalizeForSpeech(raw)
+        onHighlightSentence?(currentSentenceIndex)
+        updateNowPlaying()
+
+        if text.isEmpty {
+            advanceAfterPause()
+            return
+        }
+
+        if useAzure && hasAzureKey {
+            stepTask = Task {
+                do {
+                    let mp3URL = try await fetchAzureMP3(text: text)
+                    if Task.isCancelled { return }
+                    await MainActor.run {
+                        self.playAzureFile(mp3URL)
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.statusError = "Azure 음성 오류: 시스템 음성으로 전환합니다"
+                        self.speakSystem(text)
+                    }
+                }
+            }
+        } else {
+            speakSystem(text)
+        }
+    }
+
+    private func speakSystem(_ text: String) {
+        let utt = AVSpeechUtterance(string: text)
+        if !selectedVoiceId.isEmpty, let v = AVSpeechSynthesisVoice(identifier: selectedVoiceId) {
+            utt.voice = v
+        } else {
+            utt.voice = AVSpeechSynthesisVoice(language: "ko-KR")
+        }
+        // Map 0.5..2.0 multiplier to AVSpeechUtterance rate (0.5 is default normal rate)
+        let mappedRate = AVSpeechUtteranceDefaultSpeechRate * pow(rate, 0.75)
+        utt.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, mappedRate))
+        utt.pitchMultiplier = pitch
+        synthesizer.speak(utt)
+    }
+
+    private func playAzureFile(_ url: URL) {
+        do {
+            let player = try AVAudioPlayer(contentsOf: url)
+            player.enableRate = true
+            player.rate = rate
+            player.delegate = self
+            player.prepareToPlay()
+            player.play()
+            azurePlayer = player
+        } catch {
+            speakSystem(normalizeForSpeech(sentences[currentSentenceIndex]))
+        }
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        guard isPlaying else { return }
+        advanceAfterPause()
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        guard isPlaying else { return }
+        advanceAfterPause()
+    }
+
+    private func advanceAfterPause() {
+        let gapsMs = [0, 150, 350, 600]
+        let gap = Double(gapsMs[max(0, min(pauseLevel, 3))]) / 1000.0
+        stepTask = Task {
+            if gap > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(gap * 1_000_000_000))
+            }
+            if Task.isCancelled { return }
+            await MainActor.run {
+                if self.currentSentenceIndex + 1 < self.sentences.count {
+                    self.currentSentenceIndex += 1
+                    self.speakCurrent()
+                } else {
+                    self.onFinishChapter?()
+                }
+            }
+        }
+    }
+
+    // MARK: - Azure Speech API
+
+    private func fetchAzureMP3(text: String) async throws -> URL {
+        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("azure_tts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+
+        let hashInput = "\(azureVoice)\n\(text)"
+        let digest = SHA256.hash(data: Data(hashInput.utf8)).map { String(format: "%02x", $0) }.joined()
+        let fileURL = cacheDir.appendingPathComponent("\(digest).mp3")
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            return fileURL
+        }
+
+        let endpoint = "https://\(azureRegion).tts.speech.microsoft.com/cognitiveservices/v1"
+        guard let url = URL(string: endpoint) else { throw URLError(.badURL) }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(azureKey, forHTTPHeaderField: "Ocp-Apim-Subscription-Key")
+        req.setValue("application/ssml+xml", forHTTPHeaderField: "Content-Type")
+        req.setValue("audio-24khz-48kbitrate-mono-mp3", forHTTPHeaderField: "X-Microsoft-OutputFormat")
+        req.setValue("OGReader", forHTTPHeaderField: "User-Agent")
+
+        let escaped = text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+        let ssml = "<speak version='1.0' xml:lang='ko-KR'><voice name='\(azureVoice)'>\(escaped)</voice></speak>"
+        req.httpBody = Data(ssml.utf8)
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty else {
+            throw HttpError(statusCode: (resp as? HTTPURLResponse)?.statusCode ?? 0, message: "Azure TTS 오류")
+        }
+        try data.write(to: fileURL)
+        return fileURL
+    }
+
+    // MARK: - Text Normalization & Sentence Splitting
+
+    private func extractSentences(fromHtml html: String) -> [String] {
+        let plain = ChapterText.extract(fromHtml: html)
+        var out: [String] = []
+        for para in plain.components(separatedBy: "\n") {
+            let trimmed = para.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            var current = ""
+            for ch in trimmed {
+                current.append(ch)
+                if ".!?。！？…".contains(ch) && current.count >= 25 {
+                    out.append(current.trimmingCharacters(in: .whitespaces))
+                    current = ""
+                } else if current.count >= 240 && ",，、".contains(ch) {
+                    out.append(current.trimmingCharacters(in: .whitespaces))
+                    current = ""
+                } else if current.count >= 380 && ch == " " {
+                    out.append(current.trimmingCharacters(in: .whitespaces))
+                    current = ""
+                }
+            }
+            let rem = current.trimmingCharacters(in: .whitespaces)
+            if !rem.isEmpty { out.append(rem) }
+        }
+        return out
+    }
+
+    private func normalizeForSpeech(_ raw: String) -> String {
+        var s = raw
+        // Apply pronunciation dictionary
+        for entry in AppDatabase.shared.pronEntries where !entry.word.isEmpty {
+            s = s.replacingOccurrences(of: entry.word, with: entry.reading)
+        }
+        s = s.replacingOccurrences(of: "※", with: "")
+        s = s.replacingOccurrences(of: "○○", with: "모모")
+        s = s.replacingOccurrences(of: "·", with: ", ")
+        s = s.replacingOccurrences(of: "+", with: " 플러스 ")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func updateNowPlaying() {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+            MPMediaItemPropertyTitle: chapterTitle.isEmpty ? bookTitle : chapterTitle,
+            MPMediaItemPropertyArtist: bookTitle,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0
+        ]
+    }
+}
