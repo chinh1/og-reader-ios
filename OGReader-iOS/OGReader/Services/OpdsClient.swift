@@ -173,7 +173,29 @@ final class OpdsClient {
     }
 
     private func resolve(base: URL, href: String) -> String {
-        URL(string: href, relativeTo: base)?.absoluteURL.absoluteString ?? href
+        Self.resolveTemplate(href, base: base)
+    }
+
+    static func resolveTemplate(_ href: String, base: URL) -> String {
+        if let u = URL(string: href, relativeTo: base)?.absoluteURL.absoluteString {
+            return u
+        }
+        let safe = href
+            .replacingOccurrences(of: "{", with: "__OG_LBRACE__")
+            .replacingOccurrences(of: "}", with: "__OG_RBRACE__")
+        if let u = URL(string: safe, relativeTo: base)?.absoluteURL.absoluteString {
+            return u
+                .replacingOccurrences(of: "__OG_LBRACE__", with: "{")
+                .replacingOccurrences(of: "__OG_RBRACE__", with: "}")
+        }
+        if href.hasPrefix("/"), var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) {
+            comps.path = ""
+            comps.query = nil
+            comps.fragment = nil
+            let origin = (comps.string ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return origin + href
+        }
+        return href
     }
 
     // MARK: - OPDS 1.x Atom
@@ -286,7 +308,7 @@ private final class AtomOpdsParser: NSObject, XMLParserDelegate {
     }
 
     private func resolve(_ href: String) -> String {
-        URL(string: href, relativeTo: baseURL)?.absoluteURL.absoluteString ?? href
+        OpdsClient.resolveTemplate(href, base: baseURL)
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
@@ -308,7 +330,7 @@ private final class AtomOpdsParser: NSObject, XMLParserDelegate {
 
             if !inEntry {
                 if rel == "next" { next = abs }
-                if rel == "search" { searchHref = abs }
+                if rel == "search" && (searchHref == nil || type.contains("atom")) { searchHref = abs }
             } else {
                 if rel.contains("thumbnail") {
                     eThumb = abs
