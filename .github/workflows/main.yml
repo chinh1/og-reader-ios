@@ -30,7 +30,7 @@ jobs:
         run: xcodegen generate
 
       - name: Resolve Swift packages
-        run: xcodebuild -resolvePackageDependencies -project OGReader.xcodeproj -scheme OGReader
+        run: xcodebuild -resolvePackageDependencies -project OGReader.xcodeproj -scheme OGReader -derivedDataPath build/DerivedData
 
       - name: Build unsigned Archive
         run: |
@@ -40,6 +40,7 @@ jobs:
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
             -archivePath build/OGReader.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -51,6 +52,15 @@ jobs:
         run: |
           mkdir -p build/Payload
           cp -R build/OGReader.xcarchive/Products/Applications/OGReader.app build/Payload/
+          if [ ! -d "build/Payload/OGReader.app/Frameworks/AMSMB2.framework" ]; then
+            FW_PATH=$(find build -name "AMSMB2.framework" -type d | head -n 1 || true)
+            if [ -n "$FW_PATH" ]; then
+              mkdir -p build/Payload/OGReader.app/Frameworks
+              cp -R "$FW_PATH" build/Payload/OGReader.app/Frameworks/
+            fi
+          fi
+          ls -la build/Payload/OGReader.app/
+          ls -la build/Payload/OGReader.app/Frameworks/ || true
           cd build
           zip -qry ../OGReader-unsigned.ipa Payload
           ls -lh ../OGReader-unsigned.ipa
