@@ -10,7 +10,7 @@ final class BookOasisWeb {
     private static let lock = NSLock()
 
     static func of(server: Server) -> BookOasisWeb {
-        let key = "\(server.id)|\(server.url)|\(server.username)"
+        let key = "\(server.id)|\(server.url)|\(server.username)|\(server.password)"
         lock.lock(); defer { lock.unlock() }
         if let existing = cache[key] { return existing }
         let inst = BookOasisWeb(server: server)
@@ -22,25 +22,28 @@ final class BookOasisWeb {
 
     private init(server: Server) {
         self.server = server
-        if var comps = URLComponents(string: server.url) {
+        let rawUrl = server.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let withScheme = (rawUrl.contains("://") || rawUrl.isEmpty) ? rawUrl : "https://\(rawUrl)"
+        if var comps = URLComponents(string: withScheme) {
             if let r = comps.path.range(of: "/opds") {
                 comps.path = String(comps.path[..<r.lowerBound])
             }
             comps.query = nil
             comps.fragment = nil
-            var s = comps.string ?? server.url
+            var s = comps.string ?? withScheme
             while s.hasSuffix("/") { s.removeLast() }
             self.base = s
         } else {
-            self.base = server.url.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            self.base = withScheme.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         }
 
-        let storage = HTTPCookieStorage()
+        let cfg = URLSessionConfiguration.ephemeral
+        let storage = cfg.httpCookieStorage ?? HTTPCookieStorage.shared
         storage.cookieAcceptPolicy = .always
-        self.cookieStorage = storage
-        let cfg = URLSessionConfiguration.default
         cfg.httpCookieStorage = storage
+        cfg.httpCookieAcceptPolicy = .always
         cfg.httpShouldSetCookies = true
+        self.cookieStorage = storage
         self.session = URLSession(configuration: cfg)
     }
 
@@ -76,6 +79,11 @@ final class BookOasisWeb {
         let ok = (200..<300).contains(http.statusCode) && !text.contains("\"success\":false") && !text.contains("\"success\": false")
         if !ok {
             throw HttpError(statusCode: http.statusCode, message: "북오아시스 로그인 실패: 아이디·비밀번호를 확인하세요")
+        }
+        if let headers = http.allHeaderFields as? [String: String], let respUrl = http.url ?? req.url {
+            for c in HTTPCookie.cookies(withResponseHeaderFields: headers, for: respUrl) {
+                cookieStorage.setCookie(c)
+            }
         }
         loggedIn = true
     }
@@ -148,14 +156,18 @@ final class BookOasisWeb {
     }
 
     func cookiesForStreaming(url: URL) -> [HTTPCookie] {
-        cookieStorage.cookies(for: url) ?? []
+        let list = cookieStorage.cookies(for: url) ?? []
+        if !list.isEmpty { return list }
+        return HTTPCookieStorage.shared.cookies(for: url) ?? []
     }
 
     // MARK: - BookOasis Audiobook API
 
     func libraries() async throws -> [AudioLibrary] {
-        let obj = try await getJSON("/api/media/libraries")
-        let arr = (obj["libraries"] as? [[String: Any]]) ?? []
+        let obj = try await getJSON("/api/media/libraries", params: ["type": "audiobook"])
+        let arr = (obj["libraries"] as? [[String: Any]])
+            ?? (obj.values.compactMap { $0 as? [[String: Any]] }.first)
+            ?? []
         return arr.compactMap { l in
             guard let id = Self.str(l, "id") else { return nil }
             return AudioLibrary(id: id, name: Self.str(l, "name") ?? id)
@@ -171,7 +183,11 @@ final class BookOasisWeb {
             "page": "\(page)",
             "limit": "40"
         ])
-        let arr: [[String: Any]] = (["items", "series", "data", "list", "books"].compactMap { obj[$0] as? [[String: Any]] }.first) ?? []
+        let arr: [[String: Any]] = (["items", "series", "data", "list", "books", "audiobooks", "results", "records"].compactMap { obj[$0] as? [[String: Any]] }.first)
+            ?? (obj.first(where: { k, v in
+                k != "kinds" && k != "libraries" && (v is [[String: Any]])
+            })?.value as? [[String: Any]])
+            ?? []
         let items: [AudioItem] = arr.compactMap { o in
             guard let title = Self.str(o, "display_name", "series_alias", "series_name", "title", "name") else { return nil }
             return AudioItem(

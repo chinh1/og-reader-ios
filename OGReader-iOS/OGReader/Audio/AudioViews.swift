@@ -322,6 +322,13 @@ struct AudiobookCatalogScreen: View {
                 Text(error).foregroundStyle(.red)
             }
 
+            if items.isEmpty && !loading && error == nil {
+                Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                     ? "등록된 오디오북이 없습니다."
+                     : "\"\(query)\" 검색 결과가 없습니다.")
+                    .foregroundStyle(.secondary)
+            }
+
             ForEach(items, id: \.key) { item in
                 Button {
                     Task { await openDetail(item) }
@@ -367,6 +374,12 @@ struct AudiobookCatalogScreen: View {
         }
         .onChange(of: sort) { _, _ in Task { await load(reset: true) } }
         .onChange(of: sortDesc) { _, _ in Task { await load(reset: true) } }
+        .onChange(of: query) { _, newVal in
+            if newVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Task { await load(reset: true) }
+            }
+        }
+        .overlay { if loading { ProgressView() } }
         .task {
             let web = BookOasisWeb.of(server: server)
             libraries = (try? await web.libraries()) ?? []
