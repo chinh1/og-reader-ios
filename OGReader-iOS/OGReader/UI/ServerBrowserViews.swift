@@ -295,6 +295,29 @@ struct OpdsBrowseView: View {
             }
         }
         .overlay { if loading { ProgressView() } }
+        .safeAreaInset(edge: .bottom) {
+            if let job = DownloadManager.shared.jobs.first {
+                HStack(spacing: 10) {
+                    if let err = job.error {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                        Text("\(job.title): \(err)").font(.caption).lineLimit(2)
+                    } else if job.completedBookId != nil {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        Text("\(job.title) · 서재에 담았습니다").font(.caption).lineLimit(1)
+                    } else {
+                        ProgressView().scaleEffect(0.8)
+                        Text("\(job.title) · \(job.status)").font(.caption).lineLimit(1)
+                    }
+                    Spacer()
+                    Button("닫기") { DownloadManager.shared.removeFinishedJobs() }
+                        .font(.caption)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.regularMaterial)
+                .overlay(alignment: .top) { Divider() }
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("모두 담기") {

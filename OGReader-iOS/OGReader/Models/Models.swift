@@ -210,7 +210,7 @@ struct OpdsEntry: Identifiable, Hashable {
         return acquisitions.first { a in
             let path = a.href.split(separator: "?").first.map(String.init)?.lowercased() ?? ""
             return path.hasSuffix(".cbz") || path.hasSuffix(".zip") || path.hasSuffix(".epub") || path.hasSuffix(".txt") || path.hasSuffix(".pdf")
-        }
+        } ?? acquisitions.first
     }
 
     var isComic: Bool {

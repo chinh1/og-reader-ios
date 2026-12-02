@@ -50,6 +50,7 @@ final class DownloadManager {
                     .appendingPathComponent("dl_\(jobId)_" + (fileNameHint ?? URL(string: url)?.lastPathComponent ?? "book.epub"))
 
                 var coverData: Data?
+                var serverFileName: String?
                 let actualServer = server ?? ServerSettings.shared.forUrl(url)
 
                 if let remoteParsed = RemoteFactory.parseRemoteURL(url), let srv = actualServer {
@@ -67,7 +68,7 @@ final class DownloadManager {
                     if let cd = coverUrl {
                         coverData = try? await client.bytes(url: cd)
                     }
-                    _ = try await client.downloadFile(url: url, to: tmpFile) { done, total in
+                    serverFileName = try await client.downloadFile(url: url, to: tmpFile) { done, total in
                         Task { @MainActor in
                             if total > 0 {
                                 self.updateJob(jobId) { $0.progress = Double(done) / Double(total) }
@@ -85,7 +86,7 @@ final class DownloadManager {
                 let existing = AppDatabase.shared.findBookBySource(opdsId: opdsId, sourceUrl: url)
                 let imported = try BookStore.shared.importBook(
                     from: tmpFile,
-                    fileNameHint: fileNameHint ?? tmpFile.lastPathComponent,
+                    fileNameHint: fileNameHint ?? serverFileName ?? tmpFile.lastPathComponent,
                     titleHint: title,
                     authorHint: author,
                     sourceUrl: url,

@@ -87,14 +87,7 @@ final class BookStore {
 
         let fm = FileManager.default
         let actualName = fileNameHint ?? fileURL.lastPathComponent
-        let ext = ((actualName as NSString).pathExtension).lowercased()
-        let format: String
-        switch ext {
-        case "cbz", "zip": format = BookFormat.cbz
-        case "pdf": format = BookFormat.pdf
-        case "txt": format = BookFormat.txt
-        default: format = BookFormat.epub
-        }
+        let format = Self.detectFormat(at: fileURL, fileName: actualName)
 
         let bookId = existingId ?? ("b_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12))
         let bookDir = dir(for: bookId)
@@ -122,22 +115,43 @@ final class BookStore {
         var language: String?
         var identifier: String?
         var hasCover = false
+        var actualFormat = format
 
         switch format {
         case BookFormat.epub:
             try ZipHelper.unzip(zipURL: destOriginal, to: content)
-            let pkg = try EpubParser.parse(root: content)
-            title = title ?? pkg.title
-            author = author ?? pkg.author
-            language = pkg.language
-            identifier = pkg.identifier
-            let data = try JSONEncoder().encode(pkg)
-            try data.write(to: bookJsonURL(for: bookId))
-            if let cp = pkg.coverPath {
-                let srcCover = content.appendingPathComponent(cp)
-                if fm.fileExists(atPath: srcCover.path) {
-                    try? fm.copyItem(at: srcCover, to: coverURL(for: bookId))
-                    hasCover = true
+            if fm.fileExists(atPath: content.appendingPathComponent("META-INF/container.xml").path) {
+                let pkg = try EpubParser.parse(root: content)
+                title = title ?? pkg.title
+                author = author ?? pkg.author
+                language = pkg.language
+                identifier = pkg.identifier
+                let data = try JSONEncoder().encode(pkg)
+                try data.write(to: bookJsonURL(for: bookId))
+                if let cp = pkg.coverPath {
+                    let srcCover = content.appendingPathComponent(cp)
+                    if fm.fileExists(atPath: srcCover.path) {
+                        try? fm.copyItem(at: srcCover, to: coverURL(for: bookId))
+                        hasCover = true
+                    }
+                }
+            } else {
+                // ZIP without container.xml -> treat as Comic (CBZ)
+                actualFormat = BookFormat.cbz
+                let cbzDest = bookDir.appendingPathComponent("book.cbz")
+                try? fm.moveItem(at: destOriginal, to: cbzDest)
+                let pkg = try ComicParser.parse(root: content, titleHint: title, fallbackTitle: fallbackTitle)
+                title = pkg.title
+                author = author ?? pkg.author
+                let data = try JSONEncoder().encode(pkg)
+                try data.write(to: comicJsonURL(for: bookId))
+                if let first = pkg.pages.first {
+                    let srcCover = content.appendingPathComponent(first.path)
+                    if let img = UIImage(contentsOfFile: srcCover.path),
+                       let jpg = img.jpegData(compressionQuality: 0.8) {
+                        try? jpg.write(to: coverURL(for: bookId))
+                        hasCover = true
+                    }
                 }
             }
 
@@ -202,7 +216,7 @@ final class BookStore {
             opdsId: opdsId ?? old?.opdsId,
             fileBytes: fileSize,
             hasCover: hasCover || old?.hasCover == true,
-            format: format,
+            format: actualFormat,
             pinned: pinned,
             kosyncDoc: kosyncDoc ?? old?.kosyncDoc,
             origin: originJson ?? old?.origin
@@ -307,5 +321,36 @@ final class BookStore {
         }
         let digest = hasher.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func detectFormat(at url: URL, fileName: String) -> String {
+        if let fh = try? FileHandle(forReadingFrom: url) {
+            let head = fh.readData(ofLength: 8192)
+            try? fh.close()
+            if head.count >= 4 && head.prefix(4) == Data("%PDF".utf8) {
+                return BookFormat.pdf
+            }
+            let isZip = head.count >= 2 && head[0] == 0x50 && head[1] == 0x4B
+            if !isZip && looksLikeText(head) {
+                return BookFormat.txt
+            }
+        }
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        switch ext {
+        case "cbz", "zip": return BookFormat.cbz
+        case "pdf": return BookFormat.pdf
+        case "txt": return BookFormat.txt
+        default: return BookFormat.epub
+        }
+    }
+
+    private static func looksLikeText(_ head: Data) -> Bool {
+        if head.isEmpty { return false }
+        if head.count >= 2 && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF)) { return true }
+        var controls = 0
+        for b in head {
+            if b < 0x09 || (b >= 0x0E && b <= 0x1F && b != 0x1B) { controls += 1 }
+        }
+        return controls * 100 < head.count
     }
 }
