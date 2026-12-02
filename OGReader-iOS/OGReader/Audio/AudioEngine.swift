@@ -5,6 +5,7 @@ import MediaPlayer
 import Observation
 import Security
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - MediaCrypt (OGA1 AES-256-CTR)
 
@@ -38,7 +39,7 @@ enum MediaCrypt {
 
     static func decryptFileToTemp(_ url: URL) throws -> URL {
         let data = try Data(contentsOf: url)
-        let plain: Data
+        var plain: Data
         if data.count >= headerSize && data.prefix(4) == magic {
             let nonce = data.subdata(in: 4..<headerSize)
             let body = data.subdata(in: headerSize..<data.count)
@@ -46,7 +47,9 @@ enum MediaCrypt {
         } else {
             plain = data
         }
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dec_\(url.lastPathComponent).mp3")
+        Mp4Headers.dropProtectionHeaders(&plain)
+        let ext = Mp4Headers.sniffExtension(plain)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dec_\(url.lastPathComponent).\(ext)")
         try plain.write(to: tmp)
         return tmp
     }
@@ -90,6 +93,404 @@ enum MediaCrypt {
     }
 }
 
+// MARK: - MP4 Header Fix & Authenticated Stream Loader
+
+enum Mp4Headers {
+    static let headLimit = 64 * 1024
+
+    private static func u32(_ b: Data, _ p: Int) -> Int {
+        (Int(b[p]) << 24) | (Int(b[p + 1]) << 16) | (Int(b[p + 2]) << 8) | Int(b[p + 3])
+    }
+
+    private static func isType(_ b: Data, _ p: Int, _ t: String) -> Bool {
+        let utf = Array(t.utf8)
+        guard utf.count == 4, p + 4 <= b.count else { return false }
+        return b[p] == utf[0] && b[p + 1] == utf[1] && b[p + 2] == utf[2] && b[p + 3] == utf[3]
+    }
+
+    static func dropProtectionHeaders(_ head: inout Data) {
+        guard head.count >= 16, isType(head, 4, "ftyp") else { return }
+        var p = 0
+        while p + 8 <= head.count {
+            let size = u32(head, p)
+            if size < 8 { break }
+            if isType(head, p + 4, "moof") || isType(head, p + 4, "mdat") { break }
+            if isType(head, p + 4, "moov") {
+                let end = min(p + size, head.count)
+                var q = p + 8
+                while q + 8 <= end {
+                    let cs = u32(head, q)
+                    if cs < 8 { break }
+                    if isType(head, q + 4, "pssh") {
+                        head[q + 4] = UInt8(ascii: "f")
+                        head[q + 5] = UInt8(ascii: "r")
+                        head[q + 6] = UInt8(ascii: "e")
+                        head[q + 7] = UInt8(ascii: "e")
+                    }
+                    q += cs
+                }
+            }
+            p += size
+        }
+    }
+
+    static func sniffExtension(_ data: Data) -> String {
+        if data.count >= 12 && isType(data, 4, "ftyp") { return "m4a" }
+        if data.count >= 4 && isType(data, 0, "fLaC") { return "flac" }
+        if data.count >= 4 && isType(data, 0, "RIFF") { return "wav" }
+        if data.count >= 4 && isType(data, 0, "OggS") { return "ogg" }
+        return "mp3"
+    }
+
+    static func sniffUTType(_ data: Data, mimeType: String?) -> String {
+        if data.count >= 12 && isType(data, 4, "ftyp") { return "com.apple.m4a-audio" }
+        if data.count >= 4 && isType(data, 0, "fLaC") { return "org.xiph.flac" }
+        if data.count >= 4 && isType(data, 0, "RIFF") { return UTType.wav.identifier }
+        if data.count >= 3 && (data[0] == 0x49 && data[1] == 0x44 && data[2] == 0x33) { return UTType.mp3.identifier }
+        if data.count >= 2 && (data[0] == 0xFF && (data[1] & 0xE0) == 0xE0) { return UTType.mp3.identifier }
+        if let mime = mimeType?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() {
+            if mime == "audio/mpeg" || mime == "audio/mp3" { return UTType.mp3.identifier }
+            if mime == "audio/mp4" || mime == "audio/x-m4a" || mime == "audio/m4a" || mime == "audio/aac" { return "com.apple.m4a-audio" }
+            if let uti = UTType(mimeType: mime)?.identifier { return uti }
+        }
+        return UTType.mp3.identifier
+    }
+}
+
+private final class AuthenticatedStreamResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
+    let streamURL: URL
+    let web: BookOasisWeb
+    private let lock = NSLock()
+    private var active: [ObjectIdentifier: RequestRunner] = [:]
+
+    init(streamURL: URL, web: BookOasisWeb) {
+        self.streamURL = streamURL
+        self.web = web
+    }
+
+    func cancelAll() {
+        lock.lock()
+        let all = Array(active.values)
+        active.removeAll()
+        lock.unlock()
+        for r in all { r.cancel() }
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
+        let key = ObjectIdentifier(loadingRequest)
+        let runner = RequestRunner(streamURL: streamURL, web: web, loadingRequest: loadingRequest) { [weak self] in
+            self?.lock.lock()
+            self?.active.removeValue(forKey: key)
+            self?.lock.unlock()
+        }
+        lock.lock()
+        active[key] = runner
+        lock.unlock()
+        runner.start()
+        return true
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel loadingRequest: AVAssetResourceLoadingRequest) {
+        let key = ObjectIdentifier(loadingRequest)
+        lock.lock()
+        let runner = active.removeValue(forKey: key)
+        lock.unlock()
+        runner?.cancel()
+    }
+
+    private final class RequestRunner: NSObject, URLSessionDataDelegate {
+        let streamURL: URL
+        let web: BookOasisWeb
+        let loadingRequest: AVAssetResourceLoadingRequest
+        let onDone: () -> Void
+
+        private let stateLock = NSLock()
+        private var cancelled = false
+        private var bootTask: Task<Void, Never>?
+        private var dataTask: URLSessionDataTask?
+        private var retryingAuth = false
+        private var reloginTried = false
+        private var finishedEarly = false
+
+        private var mime: String?
+        private var supportsRange = false
+        private var totalLength: Int64 = -1
+        private var toSkip: Int64 = 0
+        private var headTarget = 0
+        private var headBuf = Data()
+        private var headerResolved = false
+        private var remaining: Int64 = 0
+
+        init(streamURL: URL, web: BookOasisWeb, loadingRequest: AVAssetResourceLoadingRequest, onDone: @escaping () -> Void) {
+            self.streamURL = streamURL
+            self.web = web
+            self.loadingRequest = loadingRequest
+            self.onDone = onDone
+        }
+
+        func start() {
+            bootTask = Task { [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.web.ensureLogin()
+                    if !self.isCancelled {
+                        self.launchTask(reloginFirst: false)
+                    }
+                } catch {
+                    self.completeWithError(error)
+                }
+            }
+        }
+
+        func cancel() {
+            stateLock.lock()
+            cancelled = true
+            let bt = bootTask
+            let dt = dataTask
+            bootTask = nil
+            dataTask = nil
+            stateLock.unlock()
+            bt?.cancel()
+            dt?.cancel()
+        }
+
+        private var isCancelled: Bool {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return cancelled
+        }
+
+        private func launchTask(reloginFirst: Bool) {
+            if isCancelled { return }
+            let dataReq = loadingRequest.dataRequest
+            let startOffset = dataReq?.currentOffset ?? 0
+            let wantsAll = dataReq?.requestsAllDataToEndOfResource ?? false
+            let requestedLength = dataReq?.requestedLength ?? 0
+
+            stateLock.lock()
+            retryingAuth = false
+            finishedEarly = false
+            mime = nil
+            supportsRange = false
+            totalLength = -1
+            toSkip = 0
+            headBuf = Data()
+            headerResolved = false
+            if let dataReq {
+                remaining = wantsAll ? Int64.max : Int64(max(0, requestedLength))
+                headTarget = (startOffset == 0) ? (wantsAll ? Mp4Headers.headLimit : min(Mp4Headers.headLimit, max(1, requestedLength))) : 0
+            } else {
+                remaining = 0
+                headTarget = 1024
+            }
+            stateLock.unlock()
+
+            var req = URLRequest(url: streamURL)
+            req.timeoutInterval = 60
+            if dataReq != nil {
+                if wantsAll {
+                    if startOffset > 0 {
+                        req.setValue("bytes=\(startOffset)-", forHTTPHeaderField: "Range")
+                    }
+                } else {
+                    let end = startOffset + Int64(max(1, requestedLength)) - 1
+                    req.setValue("bytes=\(startOffset)-\(end)", forHTTPHeaderField: "Range")
+                }
+            } else {
+                req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+            }
+
+            if reloginFirst {
+                bootTask = Task { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try await self.web.relogin()
+                        if !self.isCancelled {
+                            self.beginURLTask(req)
+                        }
+                    } catch {
+                        self.completeWithError(error)
+                    }
+                }
+            } else {
+                beginURLTask(req)
+            }
+        }
+
+        private func beginURLTask(_ req: URLRequest) {
+            let task = web.session.dataTask(with: req)
+            task.delegate = self
+            stateLock.lock()
+            if cancelled {
+                stateLock.unlock()
+                return
+            }
+            dataTask = task
+            stateLock.unlock()
+            task.resume()
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            guard let http = response as? HTTPURLResponse else {
+                completionHandler(.cancel)
+                completeWithError(HttpError(statusCode: 0, message: "오디오 스트림 응답 없음"))
+                return
+            }
+            let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            if (http.statusCode == 401 || ct.contains("text/html")) && !reloginTried {
+                reloginTried = true
+                retryingAuth = true
+                completionHandler(.cancel)
+                launchTask(reloginFirst: true)
+                return
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                completionHandler(.cancel)
+                completeWithError(HttpError(statusCode: http.statusCode, message: "오디오 스트림 오류 (\(http.statusCode))"))
+                return
+            }
+
+            let startOffset = loadingRequest.dataRequest?.currentOffset ?? 0
+            mime = http.value(forHTTPHeaderField: "Content-Type")
+            supportsRange = http.statusCode == 206 || (http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased().contains("bytes") == true)
+            if let cr = http.value(forHTTPHeaderField: "Content-Range"),
+               let slash = cr.lastIndex(of: "/"),
+               let parsed = Int64(cr[cr.index(after: slash)...].trimmingCharacters(in: .whitespaces)) {
+                totalLength = parsed
+            } else if http.statusCode == 200 && http.expectedContentLength > 0 {
+                totalLength = http.expectedContentLength
+            }
+            toSkip = (http.statusCode == 200 && startOffset > 0) ? startOffset : 0
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            if isCancelled || retryingAuth || finishedEarly { return }
+            var slice = data
+            if toSkip > 0 {
+                if Int64(slice.count) <= toSkip {
+                    toSkip -= Int64(slice.count)
+                    return
+                }
+                slice = slice.subdata(in: Int(toSkip)..<slice.count)
+                toSkip = 0
+            }
+
+            if !headerResolved && headTarget > 0 {
+                headBuf.append(slice)
+                if headBuf.count < headTarget {
+                    return
+                }
+                let exactHead = headBuf.prefix(headTarget)
+                let tail = headBuf.dropFirst(headTarget)
+                var fixed = Data(exactHead)
+                if (loadingRequest.dataRequest?.currentOffset ?? 0) == 0 {
+                    Mp4Headers.dropProtectionHeaders(&fixed)
+                }
+                headBuf.removeAll(keepingCapacity: false)
+                resolveInfoAndRespond(fixed)
+                if !tail.isEmpty {
+                    forwardBody(Data(tail))
+                }
+                return
+            }
+
+            if !headerResolved {
+                resolveInfoAndRespond(Data())
+            }
+            forwardBody(slice)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if retryingAuth { return }
+            if finishedEarly {
+                completeSuccess()
+                return
+            }
+            if isCancelled {
+                onDone()
+                return
+            }
+            if let error {
+                if (error as NSError).code == NSURLErrorCancelled && isCancelled {
+                    onDone()
+                    return
+                }
+                completeWithError(error)
+                return
+            }
+            if !headerResolved {
+                if (loadingRequest.dataRequest?.currentOffset ?? 0) == 0 && !headBuf.isEmpty {
+                    Mp4Headers.dropProtectionHeaders(&headBuf)
+                }
+                let pending = headBuf
+                headBuf.removeAll(keepingCapacity: false)
+                resolveInfoAndRespond(pending)
+            }
+            completeSuccess()
+        }
+
+        private func resolveInfoAndRespond(_ chunk: Data) {
+            headerResolved = true
+            if let infoReq = loadingRequest.contentInformationRequest {
+                infoReq.contentType = Mp4Headers.sniffUTType(chunk, mimeType: mime)
+                infoReq.isByteRangeAccessSupported = supportsRange
+                if totalLength > 0 {
+                    infoReq.contentLength = totalLength
+                }
+            }
+            if !chunk.isEmpty {
+                forwardBody(chunk)
+            }
+        }
+
+        private func forwardBody(_ data: Data) {
+            guard let dataReq = loadingRequest.dataRequest, remaining > 0, !data.isEmpty else {
+                if loadingRequest.dataRequest == nil && headerResolved {
+                    finishedEarly = true
+                    dataTask?.cancel()
+                }
+                return
+            }
+            let take = Int(min(Int64(data.count), remaining))
+            dataReq.respond(with: data.prefix(take))
+            remaining -= Int64(take)
+            if remaining == 0 {
+                finishedEarly = true
+                dataTask?.cancel()
+            }
+        }
+
+        private func completeSuccess() {
+            stateLock.lock()
+            let wasCancelled = cancelled
+            cancelled = true
+            dataTask = nil
+            bootTask = nil
+            stateLock.unlock()
+            if !wasCancelled {
+                loadingRequest.finishLoading()
+            }
+            onDone()
+        }
+
+        private func completeWithError(_ err: Error) {
+            stateLock.lock()
+            let wasCancelled = cancelled
+            cancelled = true
+            let dt = dataTask
+            dataTask = nil
+            bootTask = nil
+            stateLock.unlock()
+            dt?.cancel()
+            if !wasCancelled {
+                loadingRequest.finishLoading(with: err)
+            }
+            onDone()
+        }
+    }
+}
+
 // MARK: - Audio Playback Manager
 
 @Observable
@@ -118,6 +519,11 @@ final class AudioPlaybackManager {
     private var web: BookOasisWeb?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var failedObserver: NSObjectProtocol?
+    private var statusObserver: NSKeyValueObservation?
+    private var resourceLoader: AuthenticatedStreamResourceLoader?
+    private let loaderQueue = DispatchQueue(label: "og.audio.loader")
+    private var playGeneration = 0
     private var sleepTimer: Timer?
     private var tempDecryptedURL: URL?
     private var lastSavedAt = Date.distantPast
@@ -233,14 +639,18 @@ final class AudioPlaybackManager {
         cleanupObservers()
         if let tmp = tempDecryptedURL { try? FileManager.default.removeItem(at: tmp); tempDecryptedURL = nil }
 
+        playGeneration += 1
+        let gen = playGeneration
         trackIndex = index
         let track = book.tracks[index]
         positionSec = sec
         durationSec = track.durationSec
+        error = nil
 
         Task {
             do {
                 let item: AVPlayerItem
+                var createdLoader: AuthenticatedStreamResourceLoader?
                 let keptURL = AudioDownloadManager.shared.localFileURL(bookRowId: book.rowId, trackId: track.id)
                 if let keptURL, FileManager.default.fileExists(atPath: keptURL.path) {
                     let dec = try MediaCrypt.decryptFileToTemp(keptURL)
@@ -253,16 +663,27 @@ final class AudioPlaybackManager {
                 } else if let web {
                     try await web.ensureLogin()
                     let streamStr = web.absolute("/api/media/audiobooks/\(book.id)/tracks/\(track.id)/stream")
-                    guard let streamURL = URL(string: streamStr) else { throw URLError(.badURL) }
-                    let cookies = web.cookiesForStreaming(url: streamURL)
-                    let asset = AVURLAsset(url: streamURL, options: [AVURLAssetHTTPCookiesKey: cookies])
+                    guard let streamURL = URL(string: streamStr),
+                          let customURL = URL(string: "ogstream://stream/\(book.id)/\(track.id)") else {
+                        throw URLError(.badURL)
+                    }
+                    let loader = AuthenticatedStreamResourceLoader(streamURL: streamURL, web: web)
+                    let asset = AVURLAsset(url: customURL)
+                    asset.resourceLoader.setDelegate(loader, queue: self.loaderQueue)
+                    createdLoader = loader
                     item = AVPlayerItem(asset: asset)
                 } else {
                     throw HttpError(statusCode: 0, message: "재생할 수 있는 오디오 주소가 없습니다")
                 }
 
                 await MainActor.run {
+                    guard self.playGeneration == gen else {
+                        createdLoader?.cancelAll()
+                        return
+                    }
+                    self.resourceLoader = createdLoader
                     let p = AVPlayer(playerItem: item)
+                    p.automaticallyWaitsToMinimizeStalling = true
                     self.player = p
                     self.attachObservers(to: p, item: item)
                     if sec > 0 {
@@ -270,13 +691,14 @@ final class AudioPlaybackManager {
                     }
                     if autoPlay {
                         p.play()
-                        p.rate = self.rate
+                        if self.rate != 1.0 { p.rate = self.rate }
                         self.playing = true
                     }
                     self.updateNowPlaying()
                 }
             } catch {
                 await MainActor.run {
+                    guard self.playGeneration == gen else { return }
                     self.error = error.localizedDescription
                     self.playing = false
                 }
@@ -286,6 +708,34 @@ final class AudioPlaybackManager {
 
     private func attachObservers(to p: AVPlayer, item: AVPlayerItem) {
         lastTickDate = Date()
+        statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self, weak p] it, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                switch it.status {
+                case .failed:
+                    self.error = it.error?.localizedDescription ?? "오디오 스트림을 열 수 없습니다"
+                    self.playing = false
+                case .readyToPlay:
+                    let d = it.duration.seconds
+                    if d.isFinite && d > 0 {
+                        self.durationSec = d
+                    }
+                    if self.playing, let p, p.rate == 0 {
+                        p.play()
+                        if self.rate != 1.0 { p.rate = self.rate }
+                    }
+                default:
+                    break
+                }
+            }
+        }
+
+        failedObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
+            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            self?.error = err?.localizedDescription ?? "재생 중 오류가 발생했습니다"
+            self?.playing = false
+        }
+
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         timeObserver = p.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             guard let self else { return }
@@ -333,6 +783,14 @@ final class AudioPlaybackManager {
             NotificationCenter.default.removeObserver(endObs)
             endObserver = nil
         }
+        if let failObs = failedObserver {
+            NotificationCenter.default.removeObserver(failObs)
+            failedObserver = nil
+        }
+        statusObserver?.invalidate()
+        statusObserver = nil
+        resourceLoader?.cancelAll()
+        resourceLoader = nil
     }
 
     private func saveNow(completed: Bool) {

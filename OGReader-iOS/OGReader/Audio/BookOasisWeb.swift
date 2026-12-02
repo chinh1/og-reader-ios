@@ -57,6 +57,11 @@ final class BookOasisWeb {
         try await login()
     }
 
+    func relogin() async throws {
+        loggedIn = false
+        try await login()
+    }
+
     func login() async throws {
         guard let url = URL(string: "\(base)/login") else {
             throw HttpError(statusCode: 0, message: "서버 주소가 올바르지 않습니다")
