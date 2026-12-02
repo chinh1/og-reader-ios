@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct LibraryView: View {
@@ -237,7 +238,7 @@ struct LibraryView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(selectedTab == tab ? Color.accentColor : Color.secondary.opacity(0.12), in: Capsule())
-                            .foregroundStyle(selectedTab == tab ? .white : .primary)
+                            .foregroundStyle(selectedTab == tab ? Color.white : Color.primary)
                     }
                     .buttonStyle(.plain)
                 }
@@ -420,12 +421,12 @@ private struct BookTileView: View {
                 if selecting {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
-                        .foregroundStyle(isSelected ? .accent : .white)
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.white)
                         .padding(6)
                 } else {
                     Image(systemName: book.pinned && (BookStore.shared.hasBookFiles(book.id) || AudioDownloadManager.shared.isBookKept(rowId: book.id)) ? "arrow.down.circle.fill" : "cloud")
                         .font(.caption)
-                        .foregroundStyle(book.pinned ? .green : .secondary)
+                        .foregroundStyle(book.pinned ? Color.green : Color.secondary)
                         .padding(5)
                         .background(.ultraThinMaterial, in: Circle())
                         .padding(5)
@@ -465,7 +466,7 @@ private struct BookRowView: View {
         HStack(spacing: 12) {
             if selecting {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isSelected ? .accent : .secondary)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
             }
             BookCoverView(book: book)
                 .frame(width: 48, height: 68)

@@ -247,7 +247,7 @@ struct MetaSeries: Identifiable, Codable, Hashable {
     var firstMtime: String?
     var firstBookId: Int64?
     var coverUrl: String?
-    var seriesId: Int64?
+    var seriesId: Int64? = nil
 
     enum CodingKeys: String, CodingKey {
         case libraryId = "library_id"
@@ -296,7 +296,7 @@ struct MetaBook: Identifiable, Codable, Hashable {
     var publishedDate: String?
     var badges: [String]?
     var originalTitle: String?
-    var seriesId: Int64?
+    var seriesId: Int64? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, title, author, summary, publisher, isbn, tags, categories, description, badges

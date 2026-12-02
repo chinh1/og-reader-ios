@@ -3,6 +3,7 @@ import CommonCrypto
 import Foundation
 import MediaPlayer
 import Observation
+import Security
 import UIKit
 
 // MARK: - MediaCrypt (OGA1 AES-256-CTR)

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct AudioMiniBar: View {
     let onTap: () -> Void

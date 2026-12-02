@@ -141,75 +141,75 @@ final class BookReaderPrefs {
     private func key(_ name: String) -> String { "book_pref_\(bookId)_\(name)" }
 
     var fontPx: Int {
-        get { _ = rev; defaults.object(forKey: key("font_px")) as? Int ?? AppSettings.shared.defaultFontPx }
+        get { _ = rev; return defaults.object(forKey: key("font_px")) as? Int ?? AppSettings.shared.defaultFontPx }
         set { rev &+= 1; defaults.set(max(12, min(36, newValue)), forKey: key("font_px")) }
     }
     var lineHeight: Int {
-        get { _ = rev; defaults.object(forKey: key("line_height")) as? Int ?? AppSettings.shared.defaultLineHeight }
+        get { _ = rev; return defaults.object(forKey: key("line_height")) as? Int ?? AppSettings.shared.defaultLineHeight }
         set { rev &+= 1; defaults.set(max(12, min(26, newValue)), forKey: key("line_height")) }
     }
     var marginH: Int {
-        get { _ = rev; defaults.object(forKey: key("margin_h")) as? Int ?? AppSettings.shared.defaultMarginH }
+        get { _ = rev; return defaults.object(forKey: key("margin_h")) as? Int ?? AppSettings.shared.defaultMarginH }
         set { rev &+= 1; defaults.set(max(8, min(60, newValue)), forKey: key("margin_h")) }
     }
     var marginV: Int {
-        get { _ = rev; defaults.object(forKey: key("margin_v")) as? Int ?? AppSettings.shared.defaultMarginV }
+        get { _ = rev; return defaults.object(forKey: key("margin_v")) as? Int ?? AppSettings.shared.defaultMarginV }
         set { rev &+= 1; defaults.set(max(8, min(60, newValue)), forKey: key("margin_v")) }
     }
     var theme: ReaderTheme {
-        get { _ = rev; ReaderTheme(rawValue: defaults.string(forKey: key("theme")) ?? "") ?? AppSettings.shared.defaultTheme }
+        get { _ = rev; return ReaderTheme(rawValue: defaults.string(forKey: key("theme")) ?? "") ?? AppSettings.shared.defaultTheme }
         set { rev &+= 1; defaults.set(newValue.rawValue, forKey: key("theme")) }
     }
     var mode: ReaderMode {
-        get { _ = rev; ReaderMode(rawValue: defaults.string(forKey: key("mode")) ?? "") ?? AppSettings.shared.defaultMode }
+        get { _ = rev; return ReaderMode(rawValue: defaults.string(forKey: key("mode")) ?? "") ?? AppSettings.shared.defaultMode }
         set { rev &+= 1; defaults.set(newValue.rawValue, forKey: key("mode")) }
     }
     var turnStyle: TurnStyle {
-        get { _ = rev; TurnStyle(rawValue: defaults.string(forKey: key("turn")) ?? "") ?? AppSettings.shared.defaultTurnStyle }
+        get { _ = rev; return TurnStyle(rawValue: defaults.string(forKey: key("turn")) ?? "") ?? AppSettings.shared.defaultTurnStyle }
         set { rev &+= 1; defaults.set(newValue.rawValue, forKey: key("turn")) }
     }
     var fontId: String {
-        get { _ = rev; defaults.string(forKey: key("font_id")) ?? AppSettings.shared.defaultFontId }
+        get { _ = rev; return defaults.string(forKey: key("font_id")) ?? AppSettings.shared.defaultFontId }
         set { rev &+= 1; defaults.set(newValue, forKey: key("font_id")) }
     }
     var weight: Int {
-        get { _ = rev; defaults.object(forKey: key("weight")) as? Int ?? AppSettings.shared.defaultWeight }
+        get { _ = rev; return defaults.object(forKey: key("weight")) as? Int ?? AppSettings.shared.defaultWeight }
         set { rev &+= 1; defaults.set(max(0, min(2, newValue)), forKey: key("weight")) }
     }
     var publisherStyle: Bool {
-        get { _ = rev; defaults.object(forKey: key("pub_style")) as? Bool ?? AppSettings.shared.defaultPublisherStyle }
+        get { _ = rev; return defaults.object(forKey: key("pub_style")) as? Bool ?? AppSettings.shared.defaultPublisherStyle }
         set { rev &+= 1; defaults.set(newValue, forKey: key("pub_style")) }
     }
     var liftHeads: Bool {
-        get { _ = rev; defaults.object(forKey: key("lift_heads")) as? Bool ?? AppSettings.shared.defaultLiftHeads }
+        get { _ = rev; return defaults.object(forKey: key("lift_heads")) as? Bool ?? AppSettings.shared.defaultLiftHeads }
         set { rev &+= 1; defaults.set(newValue, forKey: key("lift_heads")) }
     }
     var comicMode: ComicMode {
-        get { _ = rev; ComicMode(rawValue: defaults.string(forKey: key("comic_mode")) ?? "") ?? .webtoon }
+        get { _ = rev; return ComicMode(rawValue: defaults.string(forKey: key("comic_mode")) ?? "") ?? .webtoon }
         set { rev &+= 1; defaults.set(newValue.rawValue, forKey: key("comic_mode")) }
     }
     var splitDoublePage: Bool {
-        get { _ = rev; defaults.bool(forKey: key("split_double_page")) }
+        get { _ = rev; return defaults.bool(forKey: key("split_double_page")) }
         set { rev &+= 1; defaults.set(newValue, forKey: key("split_double_page")) }
     }
     var doubleSpread: Bool {
-        get { _ = rev; defaults.bool(forKey: key("double_spread")) }
+        get { _ = rev; return defaults.bool(forKey: key("double_spread")) }
         set { rev &+= 1; defaults.set(newValue, forKey: key("double_spread")) }
     }
     var translateEnabled: Bool {
-        get { _ = rev; defaults.bool(forKey: key("tr_enabled")) }
+        get { _ = rev; return defaults.bool(forKey: key("tr_enabled")) }
         set { rev &+= 1; defaults.set(newValue, forKey: key("tr_enabled")) }
     }
     var pairView: Bool {
-        get { _ = rev; defaults.bool(forKey: key("tr_pair")) }
+        get { _ = rev; return defaults.bool(forKey: key("tr_pair")) }
         set { rev &+= 1; defaults.set(newValue, forKey: key("tr_pair")) }
     }
     var translateLang: TranslateLang {
-        get { _ = rev; TranslateLang(rawValue: defaults.string(forKey: key("tr_lang")) ?? "") ?? .ko }
+        get { _ = rev; return TranslateLang(rawValue: defaults.string(forKey: key("tr_lang")) ?? "") ?? .ko }
         set { rev &+= 1; defaults.set(newValue.rawValue, forKey: key("tr_lang")) }
     }
     var answerLang: TranslateLang {
-        get { _ = rev; TranslateLang(rawValue: defaults.string(forKey: key("ai_lang")) ?? "") ?? .ko }
+        get { _ = rev; return TranslateLang(rawValue: defaults.string(forKey: key("ai_lang")) ?? "") ?? .ko }
         set { rev &+= 1; defaults.set(newValue.rawValue, forKey: key("ai_lang")) }
     }
 }

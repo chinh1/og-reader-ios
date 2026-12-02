@@ -143,7 +143,7 @@ struct BookReviewEditor: View {
                     ForEach(1...5, id: \.self) { star in
                         Image(systemName: star <= rating ? "star.fill" : "star")
                             .font(.title2)
-                            .foregroundStyle(star <= rating ? .orange : .secondary)
+                            .foregroundStyle(star <= rating ? Color.orange : Color.secondary)
                             .onTapGesture { rating = (rating == star ? 0 : star) }
                     }
                 }
