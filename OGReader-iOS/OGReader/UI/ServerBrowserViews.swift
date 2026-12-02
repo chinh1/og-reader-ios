@@ -231,6 +231,7 @@ struct OpdsBrowseView: View {
     @State private var entries: [OpdsEntry] = []
     @State private var searchText = ""
     @State private var searchingServer = false
+    @State private var lastSearchedQuery = ""
     @State private var loading = false
     @State private var error: String?
     @State private var selectedBook: OpdsEntry?
@@ -239,8 +240,12 @@ struct OpdsBrowseView: View {
         feed?.searchHref ?? rootSearchHref
     }
 
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var displayedEntries: [OpdsEntry] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = trimmedSearch
         if q.isEmpty || searchingServer { return entries }
         return entries.filter {
             ShelfSearch.matches($0.title, query: q) || ShelfSearch.matches($0.author, query: q)
@@ -251,6 +256,46 @@ struct OpdsBrowseView: View {
         List {
             if let error {
                 Text(error).foregroundStyle(.red)
+            }
+            if !trimmedSearch.isEmpty && (!searchingServer || trimmedSearch != lastSearchedQuery) {
+                Section {
+                    Button {
+                        Task { await runServerSearch() }
+                    } label: {
+                        HStack {
+                            Label("서버 전체에서 \"\(trimmedSearch)\" 검색", systemImage: "magnifyingglass")
+                                .font(.headline)
+                            Spacer()
+                            if loading { ProgressView() }
+                        }
+                    }
+                    .disabled(loading)
+                }
+            }
+            if searchingServer {
+                Section {
+                    HStack {
+                        Text("서버 검색 \"\(lastSearchedQuery)\" · \(entries.count)건")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("원래 목록") {
+                            searchingServer = false
+                            lastSearchedQuery = ""
+                            searchText = ""
+                            Task { await load(targetUrl: url, append: false) }
+                        }
+                        .font(.caption)
+                    }
+                    if entries.isEmpty && !loading && error == nil {
+                        Text("\"\(lastSearchedQuery)\"에 대한 검색 결과가 없습니다.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else if !trimmedSearch.isEmpty && displayedEntries.isEmpty && !loading && error == nil {
+                Text("현재 폴더에 일치하는 항목이 없습니다. 위의 '서버 전체에서 검색'을 누르거나 키보드의 검색을 누르세요.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             ForEach(displayedEntries) { entry in
                 if let nav = entry.navHref, !entry.isBook {
@@ -291,6 +336,7 @@ struct OpdsBrowseView: View {
         .onChange(of: searchText) { _, newVal in
             if newVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && searchingServer {
                 searchingServer = false
+                lastSearchedQuery = ""
                 Task { await load(targetUrl: url, append: false) }
             }
         }
@@ -359,19 +405,33 @@ struct OpdsBrowseView: View {
     }
 
     private func runServerSearch() async {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = trimmedSearch
         guard !q.isEmpty else { return }
-        guard let href = activeSearchHref else { return }
         loading = true; error = nil
         defer { loading = false }
         do {
-            let dummyFeed = OpdsFeed(url: feed?.url ?? url, title: title, entries: [], next: nil, searchHref: href, totalResults: nil)
-            if let su = try await OpdsClient(server: server).searchURL(feed: dummyFeed, query: q) {
-                let res = try await OpdsClient(server: server).fetch(url: su)
-                searchingServer = true
-                feed = res
-                entries = res.entries
+            let client = OpdsClient(server: server)
+            var href = activeSearchHref
+            var baseFeedUrl = feed?.url ?? url
+            if href == nil {
+                let rootFeed = try await client.fetch(url: server.catalogUrl)
+                href = rootFeed.searchHref
+                baseFeedUrl = rootFeed.url
             }
+            guard let resolvedSearchHref = href else {
+                self.error = "이 OPDS 카탈로그에서 검색 주소(rel=\"search\")를 찾지 못했습니다."
+                return
+            }
+            let dummyFeed = OpdsFeed(url: baseFeedUrl, title: title, entries: [], next: nil, searchHref: resolvedSearchHref, totalResults: nil)
+            guard let su = try await client.searchURL(feed: dummyFeed, query: q) else {
+                self.error = "검색 템플릿을 해석하지 못했습니다."
+                return
+            }
+            let res = try await client.fetch(url: su)
+            searchingServer = true
+            lastSearchedQuery = q
+            feed = res
+            entries = res.entries
         } catch {
             self.error = "검색 실패: \(error.localizedDescription)"
         }
@@ -407,6 +467,11 @@ struct MetaCatalogView: View {
                 }
             }
             if let error { Text(error).foregroundStyle(.red) }
+
+            if seriesList.isEmpty && !loading && error == nil {
+                Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "항목이 없습니다." : "\"\(query)\" 검색 결과가 없습니다.")
+                    .foregroundStyle(.secondary)
+            }
 
             ForEach(seriesList) { s in
                 NavigationLink {

@@ -100,14 +100,16 @@ final class OpdsClient {
         if contentType.contains("json") || prefix.hasPrefix("{") {
             return parseJSON(baseURL: finalURL, data: data)
         } else {
-            return parseAtom(baseURL: finalURL, data: data)
+            return try parseAtom(baseURL: finalURL, data: data)
         }
     }
 
     func searchURL(feed: OpdsFeed, query: String) async throws -> String? {
         guard let href = feed.searchHref else { return nil }
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        if href.contains("{searchTerms}") {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? query
+        if href.contains("{searchTerms}") || href.contains("{searchTerms?}") {
             return fillTemplate(href, q: encoded)
         }
         let req = try makeRequest(url: href)
@@ -116,7 +118,7 @@ final class OpdsClient {
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.delegate = delegate
-        parser.parse()
+        _ = parser.parse()
         guard let tpl = delegate.bestTemplate else { return nil }
         let resolved = resolve(base: finalURL, href: tpl)
         return fillTemplate(resolved, q: encoded)
@@ -124,6 +126,7 @@ final class OpdsClient {
 
     private func fillTemplate(_ tpl: String, q: String) -> String {
         var s = tpl.replacingOccurrences(of: "{searchTerms}", with: q)
+        s = s.replacingOccurrences(of: "{searchTerms?}", with: q)
         s = s.replacingOccurrences(of: "\\{[a-zA-Z:]+\\?\\}", with: "", options: .regularExpression)
         return s
     }
@@ -200,12 +203,15 @@ final class OpdsClient {
 
     // MARK: - OPDS 1.x Atom
 
-    private func parseAtom(baseURL: URL, data: Data) -> OpdsFeed {
+    private func parseAtom(baseURL: URL, data: Data) throws -> OpdsFeed {
         let delegate = AtomOpdsParser(baseURL: baseURL)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.delegate = delegate
-        parser.parse()
+        let ok = parser.parse()
+        if !ok && delegate.entries.isEmpty, let err = parser.parserError {
+            throw HttpError(statusCode: 0, message: "OPDS XML 파싱 실패: \(err.localizedDescription)")
+        }
         return OpdsFeed(
             url: baseURL.absoluteString,
             title: delegate.feedTitle,
@@ -329,8 +335,10 @@ private final class AtomOpdsParser: NSObject, XMLParserDelegate {
             let abs = resolve(href)
 
             if !inEntry {
-                if rel == "next" { next = abs }
-                if rel == "search" && (searchHref == nil || type.contains("atom")) { searchHref = abs }
+                let relTokens = rel.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+                if rel == "next" || relTokens.contains("next") { next = abs }
+                let isSearch = rel == "search" || relTokens.contains("search") || rel.hasSuffix("/search") || type.contains("opensearchdescription")
+                if isSearch && (searchHref == nil || type.contains("atom")) { searchHref = abs }
             } else {
                 if rel.contains("thumbnail") {
                     eThumb = abs
@@ -338,10 +346,8 @@ private final class AtomOpdsParser: NSObject, XMLParserDelegate {
                     eImage = abs
                 } else if rel.contains("acquisition") {
                     eAcq.append(Acquisition(href: abs, type: type))
-                } else if rel == "subsection" || (type.contains("opds-catalog") && !rel.contains("acquisition")) {
-                    if eNav == nil { eNav = abs }
-                } else if eNav == nil && rel == "alternate" && type.contains("atom+xml") {
-                    eNav = abs
+                } else if rel == "subsection" || type.contains("opds-catalog") || type.contains("atom+xml") || type.contains("opds+json") {
+                    if eNav == nil && !rel.contains("acquisition") { eNav = abs }
                 }
             }
         }
@@ -395,9 +401,11 @@ private final class AtomOpdsParser: NSObject, XMLParserDelegate {
 private final class OpenSearchParser: NSObject, XMLParserDelegate {
     var bestTemplate: String?
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
-        if elementName.lowercased() == "url", let tpl = attributeDict["template"] {
-            let type = attributeDict["type"] ?? ""
-            if bestTemplate == nil || type.contains("atom") {
+        if elementName.lowercased() == "url",
+           let tpl = attributeDict["template"] ?? attributeDict["Template"],
+           !tpl.isEmpty {
+            let type = (attributeDict["type"] ?? "").lowercased()
+            if bestTemplate == nil || type.contains("atom") || type.contains("opds") {
                 bestTemplate = tpl
             }
         }
