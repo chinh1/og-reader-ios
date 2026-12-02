@@ -105,7 +105,8 @@ final class OpdsClient {
     }
 
     func searchURL(feed: OpdsFeed, query: String) async throws -> String? {
-        guard let href = feed.searchHref else { return nil }
+        guard let rawHref = feed.searchHref else { return nil }
+        let href = Self.restoreTemplateBraces(rawHref)
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? query
@@ -119,9 +120,24 @@ final class OpdsClient {
         parser.shouldProcessNamespaces = true
         parser.delegate = delegate
         _ = parser.parse()
-        guard let tpl = delegate.bestTemplate else { return nil }
-        let resolved = resolve(base: finalURL, href: tpl)
-        return fillTemplate(resolved, q: encoded)
+        if let tpl = delegate.bestTemplate {
+            let resolved = resolve(base: finalURL, href: tpl)
+            return fillTemplate(Self.restoreTemplateBraces(resolved), q: encoded)
+        }
+        if let body = String(data: data, encoding: .utf8),
+           let range = body.range(of: #"template\s*=\s*["']([^"']+)["']"#, options: [.regularExpression, .caseInsensitive]) {
+            let attr = String(body[range])
+            if let q1 = attr.firstIndex(of: "\"") ?? attr.firstIndex(of: "'"),
+               let q2 = attr.lastIndex(of: "\"") ?? attr.lastIndex(of: "'"), q1 < q2 {
+                let tpl = String(attr[attr.index(after: q1)..<q2])
+                let resolved = resolve(base: finalURL, href: tpl)
+                return fillTemplate(Self.restoreTemplateBraces(resolved), q: encoded)
+            }
+        }
+        if href.lowercased().contains("/search") && !href.contains("?") {
+            return "\(href)?q=\(encoded)"
+        }
+        throw HttpError(statusCode: 0, message: "검색 템플릿을 해석하지 못했습니다 (\(href))")
     }
 
     private func fillTemplate(_ tpl: String, q: String) -> String {
@@ -179,11 +195,15 @@ final class OpdsClient {
         Self.resolveTemplate(href, base: base)
     }
 
+    static func restoreTemplateBraces(_ s: String) -> String {
+        s.replacingOccurrences(of: "%7B", with: "{", options: .caseInsensitive)
+         .replacingOccurrences(of: "%7D", with: "}", options: .caseInsensitive)
+         .replacingOccurrences(of: "{searchTerms%3F}", with: "{searchTerms?}", options: .caseInsensitive)
+    }
+
     static func resolveTemplate(_ href: String, base: URL) -> String {
-        if let u = URL(string: href, relativeTo: base)?.absoluteURL.absoluteString {
-            return u
-        }
-        let safe = href
+        let normalized = restoreTemplateBraces(href)
+        let safe = normalized
             .replacingOccurrences(of: "{", with: "__OG_LBRACE__")
             .replacingOccurrences(of: "}", with: "__OG_RBRACE__")
         if let u = URL(string: safe, relativeTo: base)?.absoluteURL.absoluteString {
@@ -191,14 +211,14 @@ final class OpdsClient {
                 .replacingOccurrences(of: "__OG_LBRACE__", with: "{")
                 .replacingOccurrences(of: "__OG_RBRACE__", with: "}")
         }
-        if href.hasPrefix("/"), var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) {
+        if normalized.hasPrefix("/"), var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) {
             comps.path = ""
             comps.query = nil
             comps.fragment = nil
             let origin = (comps.string ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            return origin + href
+            return origin + normalized
         }
-        return href
+        return normalized
     }
 
     // MARK: - OPDS 1.x Atom
