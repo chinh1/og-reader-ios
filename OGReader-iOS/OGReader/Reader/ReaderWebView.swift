@@ -62,6 +62,7 @@ final class OGAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavigationDelegate, ObservableObject {
     weak var webView: WKWebView?
     var lastToken: String = ""
+    var turnStyle: TurnStyle = .slide
 
     var onPage: ((Int, Int) -> Void)?
     var onProgress: ((Float, Bool) -> Void)?
@@ -108,6 +109,9 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 let dir = (args.first as? NSNumber)?.intValue ?? 1
                 let y = (args.dropFirst().first as? NSNumber)?.floatValue ?? 0.5
                 self.onEdge?(dir, y)
+            case "turn":
+                let dir = (args.first as? NSNumber)?.intValue ?? 1
+                self.performTurnAnimation(dir: dir)
             case "link":
                 if let u = args.first as? String { self.onLink?(u) }
             case "ready":
@@ -135,12 +139,45 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     func eval(_ js: String) {
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
+
+    private func performTurnAnimation(dir: Int) {
+        guard let wv = webView else { return }
+        guard turnStyle == .curl || turnStyle == .cover,
+              let snap = wv.snapshotView(afterScreenUpdates: false) else {
+            wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
+            return
+        }
+        snap.frame = wv.bounds
+        snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        wv.addSubview(snap)
+        wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak wv] in
+            guard let wv else {
+                snap.removeFromSuperview()
+                return
+            }
+            if self.turnStyle == .curl {
+                let opt: UIView.AnimationOptions = dir > 0 ? .transitionCurlUp : .transitionCurlDown
+                UIView.transition(with: wv, duration: 0.42, options: [opt, .allowUserInteraction]) {
+                    snap.removeFromSuperview()
+                }
+            } else {
+                UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                    snap.transform = CGAffineTransform(translationX: dir > 0 ? -wv.bounds.width : wv.bounds.width, y: 0)
+                }, completion: { _ in
+                    snap.removeFromSuperview()
+                })
+            }
+        }
+    }
 }
 
 struct ReaderWebView: UIViewRepresentable {
     let html: String
     let baseURL: URL?
     let loadToken: String
+    let turnStyle: TurnStyle
     let controller: ReaderWebBridgeController
 
     func makeUIView(context: Context) -> WKWebView {
@@ -162,6 +199,7 @@ struct ReaderWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        controller.turnStyle = turnStyle
         if controller.lastToken != loadToken {
             controller.lastToken = loadToken
             uiView.loadHTMLString(html, baseURL: baseURL)

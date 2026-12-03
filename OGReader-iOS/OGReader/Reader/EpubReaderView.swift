@@ -92,6 +92,7 @@ struct EpubReaderView: View {
                     html: htmlContent,
                     baseURL: baseURL,
                     loadToken: loadToken,
+                    turnStyle: prefs.turnStyle,
                     controller: bridge
                 )
                 .ignoresSafeArea(.container, edges: AppSettings.shared.hideStatusBar ? .all : [])
@@ -438,7 +439,7 @@ struct EpubReaderView: View {
                 if prefs.mode == .page {
                     Picker("넘김 효과", selection: Binding(
                         get: { prefs.turnStyle },
-                        set: { prefs.turnStyle = $0; bridge.eval("window.Reader && window.Reader.setTurn('\($0.rawValue)');") }
+                        set: { prefs.turnStyle = $0; bridge.turnStyle = $0; bridge.eval("window.Reader && window.Reader.setTurn('\($0.rawValue)');") }
                     )) {
                         ForEach(TurnStyle.allCases, id: \.self) { ts in
                             Text(ts.label).tag(ts)

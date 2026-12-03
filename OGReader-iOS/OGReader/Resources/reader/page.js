@@ -167,8 +167,8 @@
     report();
   }
 
-  /* page-turn slide: own animation (WebView's smooth scroll is ~0.5s and not tunable) */
-  var SLIDE_MS = 340, slideRaf = 0;
+  /* page-turn slide: responsive cubic ease-out */
+  var SLIDE_MS = 260, slideRaf = 0;
   function stopSlide() { if (slideRaf) { cancelAnimationFrame(slideRaf); slideRaf = 0; } }
   function slideTo(x) {
     stopSlide();
@@ -177,7 +177,7 @@
     function step(ts) {
       if (!t0) t0 = ts;
       var k = Math.min(1, (ts - t0) / SLIDE_MS);
-      var e = 0.5 - Math.cos(Math.PI * k) / 2;   /* ease-in-out: even glide, not a snap */
+      var e = 1 - Math.pow(1 - k, 3);
       book.scrollLeft = from + dist * e;
       slideRaf = k < 1 ? requestAnimationFrame(step) : 0;
     }
@@ -188,7 +188,7 @@
      went, and leaves it between two pages: put the page back (the selection is not touched).
      Not while a turn is moving the page. */
   function holdPage() {
-    if (!paged || slideRaf !== 0 || pendingTurn !== null) return;
+    if (!paged || slideRaf !== 0 || pendingTurn !== null || slideDrag) return;
     var x = page * W();
     if (Math.abs(book.scrollLeft - x) > 1) book.scrollLeft = x;
   }
@@ -1344,6 +1344,7 @@
   /* taps and swipes */
   var sx = 0, sy = 0, st = 0;
   var dragTurn = null;   /* a curl being dragged with the finger (the app draws it) */
+  var slideDrag = false, slideStartScroll = 0;
   /* pictures open in the zoom viewer on a long press; a short tap on them pages / shows the bar like anywhere else */
   var pressTimer = null, pressOpened = false;
   function imageAt(target) {
@@ -1359,11 +1360,13 @@
   document.addEventListener('touchstart', function (e) {
     focusId = null; anchorId = null;
     var t = e.touches[0]; sx = t.clientX; sy = t.clientY; st = Date.now();
+    slideDrag = false;
+    slideStartScroll = page * W();
     pressOpened = false;
     clearTimeout(pressTimer);
     var img = e.touches.length === 1 ? imageAt(e.target) : null;
     if (img) pressTimer = setTimeout(function () {
-      if (dragTurn !== null || currentSelection()) return;
+      if (dragTurn !== null || slideDrag || currentSelection()) return;
       pressOpened = true;
       openImage(img);
     }, 500);
@@ -1372,9 +1375,21 @@
     var m = e.touches[0];
     if (Math.abs(m.clientX - sx) > 10 || Math.abs(m.clientY - sy) > 10) clearTimeout(pressTimer);
     if (popOpen()) return;
+    var dx = m.clientX - sx, dy = m.clientY - sy;
+    if (paged && turn === 'slide') {
+      if (!slideDrag) {
+        if (Math.abs(dx) < 10 || Math.abs(dx) < Math.abs(dy) * 1.15 || currentSelection()) return;
+        slideDrag = true;
+        stopSlide();
+      }
+      var maxScroll = Math.max(0, (total - 1) * W());
+      var raw = slideStartScroll - dx;
+      if (raw < 0) raw = raw * 0.25;
+      else if (raw > maxScroll) raw = maxScroll + (raw - maxScroll) * 0.25;
+      book.scrollLeft = Math.max(0, Math.min(maxScroll, raw));
+      return;
+    }
     if (!paged || turn !== 'curl' || !window.Oasis || !window.Oasis.dragStart) return;
-    var t = e.touches[0];
-    var dx = t.clientX - sx, dy = t.clientY - sy;
     if (!dragTurn) {
       if (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.2 || currentSelection()) return;
       var dir = dx < 0 ? 1 : -1;
@@ -1385,7 +1400,7 @@
       window.Oasis.dragStart(dir, sy / window.innerHeight, W());
       turnTimer = setTimeout(commitTurn, 600);
     }
-    window.Oasis.dragMove(t.clientX, t.clientY);
+    window.Oasis.dragMove(m.clientX, m.clientY);
   }, { passive: true });
   document.addEventListener('touchend', function (e) {
     var t = e.changedTouches[0];
@@ -1401,6 +1416,22 @@
       return;
     }
     var dx = t.clientX - sx, dy = t.clientY - sy;
+    turnY = Math.max(0, Math.min(1, ((sy + t.clientY) / 2) / window.innerHeight));
+    if (slideDrag) {
+      slideDrag = false;
+      var vx = dx / Math.max(1, Date.now() - st);
+      var w = W();
+      if (dx < -w * 0.22 || vx < -0.35) {
+        if (page < total - 1) go(page + 1, true);
+        else { slideTo(page * w); if (CFG.hasNext) bridge.edge(1, turnY); }
+      } else if (dx > w * 0.22 || vx > 0.35) {
+        if (page > 0) go(page - 1, true);
+        else { slideTo(page * w); if (CFG.hasPrev) bridge.edge(-1, turnY); }
+      } else {
+        slideTo(page * w);
+      }
+      return;
+    }
     var target = e.target;
     if (target.closest && target.closest('#hlbar')) return;
     if (target.closest && target.closest('#hlstrip')) return;
