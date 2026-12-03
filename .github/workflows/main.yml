@@ -78,4 +78,4 @@ jobs:
           tag_name: ${{ github.ref_name == 'main' && format('v3.5.279-ios.{0}', github.run_number) || github.ref_name }}
           name: "OG Reader iOS (${{ github.run_number }})"
           files: OGReader-iOS/OGReader-unsigned.ipa
-          body: "SideStore / LiveContainer용 무서명 iOS `.ipa` 빌드입니다."
+          body_path: OGReader-iOS/CHANGELOG.md
