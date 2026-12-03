@@ -62,7 +62,13 @@ final class OGAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavigationDelegate, ObservableObject {
     weak var webView: WKWebView?
     var lastToken: String = ""
-    var turnStyle: TurnStyle = .slide
+    var turnStyle: TurnStyle = .cover
+
+    private var dragDir: Int = 0
+    private var dragWidth: CGFloat = 0
+    private var dragStartX: CGFloat?
+    private var dragSheet: UIView?
+    private var dragDim: UIView?
 
     var onPage: ((Int, Int) -> Void)?
     var onProgress: ((Float, Bool) -> Void)?
@@ -112,6 +118,17 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             case "turn":
                 let dir = (args.first as? NSNumber)?.intValue ?? 1
                 self.performTurnAnimation(dir: dir)
+            case "dragStart":
+                let dir = (args.first as? NSNumber)?.intValue ?? 1
+                let w = (args.dropFirst(2).first as? NSNumber)?.doubleValue ?? 0
+                self.beginInteractiveTurn(dir: dir, width: CGFloat(w))
+            case "dragMove":
+                let x = (args.first as? NSNumber)?.doubleValue ?? 0
+                self.updateInteractiveTurn(x: CGFloat(x))
+            case "dragEnd":
+                let dx = (args.first as? NSNumber)?.doubleValue ?? 0
+                let vx = (args.dropFirst().first as? NSNumber)?.doubleValue ?? 0
+                self.endInteractiveTurn(dx: CGFloat(dx), vx: CGFloat(vx))
             case "link":
                 if let u = args.first as? String { self.onLink?(u) }
             case "ready":
@@ -140,35 +157,175 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
+    private func makeCoverOverlay(for wv: WKWebView) -> (sheet: UIView, dim: UIView)? {
+        guard let snap = wv.snapshotView(afterScreenUpdates: false) else { return nil }
+        let dim = UIView(frame: wv.bounds)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.18)
+        dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dim.isUserInteractionEnabled = false
+
+        let sheet = UIView(frame: wv.bounds)
+        sheet.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        sheet.isUserInteractionEnabled = false
+        sheet.layer.shadowColor = UIColor.black.cgColor
+        sheet.layer.shadowOpacity = 0.22
+        sheet.layer.shadowRadius = 16
+        sheet.layer.shadowOffset = CGSize(width: 4, height: 0)
+
+        let card = UIView(frame: sheet.bounds)
+        card.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        card.layer.cornerRadius = 18
+        card.layer.masksToBounds = true
+        snap.frame = card.bounds
+        snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        card.addSubview(snap)
+        sheet.addSubview(card)
+
+        wv.addSubview(dim)
+        wv.addSubview(sheet)
+        return (sheet, dim)
+    }
+
+    private func cleanupDragViews() {
+        dragSheet?.removeFromSuperview()
+        dragDim?.removeFromSuperview()
+        dragSheet = nil
+        dragDim = nil
+        dragStartX = nil
+        dragDir = 0
+    }
+
+    private func beginInteractiveTurn(dir: Int, width: CGFloat) {
+        guard let wv = webView else { return }
+        cleanupDragViews()
+        dragDir = dir
+        dragWidth = width > 0 ? width : max(1, wv.bounds.width)
+        dragStartX = nil
+
+        if let overlay = makeCoverOverlay(for: wv) {
+            dragSheet = overlay.sheet
+            dragDim = overlay.dim
+        }
+        wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
+    }
+
+    private func updateInteractiveTurn(x: CGFloat) {
+        guard let sheet = dragSheet, let dim = dragDim, dragWidth > 0 else { return }
+        if dragStartX == nil { dragStartX = x }
+        let dx = x - (dragStartX ?? x)
+        let clamped: CGFloat
+        if dragDir > 0 {
+            clamped = min(0, max(-dragWidth, dx))
+        } else {
+            clamped = max(0, min(dragWidth, dx))
+        }
+        sheet.transform = CGAffineTransform(translationX: clamped, y: 0)
+        let progress = min(1, abs(clamped) / dragWidth)
+        dim.alpha = max(0, 1 - progress)
+    }
+
+    private func endInteractiveTurn(dx: CGFloat, vx: CGFloat) {
+        guard let wv = webView, let sheet = dragSheet, let dim = dragDim else {
+            cleanupDragViews()
+            return
+        }
+        let w = dragWidth > 0 ? dragWidth : max(1, wv.bounds.width)
+        let dir = dragDir
+        let commit: Bool
+        if dir > 0 {
+            commit = dx < -w * 0.20 || vx < -0.30
+        } else {
+            commit = dx > w * 0.20 || vx > 0.30
+        }
+
+        if turnStyle == .curl {
+            if commit {
+                let opt: UIView.AnimationOptions = dir > 0 ? .transitionCurlUp : .transitionCurlDown
+                dim.removeFromSuperview()
+                UIView.transition(with: wv, duration: 0.38, options: [opt, .allowUserInteraction]) {
+                    sheet.removeFromSuperview()
+                } completion: { _ in
+                    self.cleanupDragViews()
+                }
+            } else {
+                wv.evaluateJavaScript("window.Reader && window.Reader.revertTurn(\(dir));", completionHandler: nil)
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut], animations: {
+                    sheet.transform = .identity
+                    dim.alpha = 1
+                }, completion: { _ in
+                    self.cleanupDragViews()
+                })
+            }
+            return
+        }
+
+        if commit {
+            let targetX: CGFloat = dir > 0 ? -(w + 24) : (w + 24)
+            UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
+                dim.alpha = 0
+            }, completion: { _ in
+                self.cleanupDragViews()
+            })
+        } else {
+            wv.evaluateJavaScript("window.Reader && window.Reader.revertTurn(\(dir));", completionHandler: nil)
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                sheet.transform = .identity
+                dim.alpha = 1
+            }, completion: { _ in
+                self.cleanupDragViews()
+            })
+        }
+    }
+
     private func performTurnAnimation(dir: Int) {
         guard let wv = webView else { return }
-        guard turnStyle == .curl || turnStyle == .cover,
-              let snap = wv.snapshotView(afterScreenUpdates: false) else {
+        cleanupDragViews()
+        guard turnStyle == .curl || turnStyle == .cover else {
             wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
             return
         }
-        snap.frame = wv.bounds
-        snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        wv.addSubview(snap)
-        wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak wv] in
-            guard let wv else {
-                snap.removeFromSuperview()
+        if turnStyle == .curl {
+            guard let snap = wv.snapshotView(afterScreenUpdates: false) else {
+                wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
                 return
             }
-            if self.turnStyle == .curl {
+            snap.frame = wv.bounds
+            snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            wv.addSubview(snap)
+            wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak wv] in
+                guard let wv else { snap.removeFromSuperview(); return }
                 let opt: UIView.AnimationOptions = dir > 0 ? .transitionCurlUp : .transitionCurlDown
                 UIView.transition(with: wv, duration: 0.42, options: [opt, .allowUserInteraction]) {
                     snap.removeFromSuperview()
                 }
-            } else {
-                UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
-                    snap.transform = CGAffineTransform(translationX: dir > 0 ? -wv.bounds.width : wv.bounds.width, y: 0)
-                }, completion: { _ in
-                    snap.removeFromSuperview()
-                })
             }
+            return
+        }
+
+        guard let overlay = makeCoverOverlay(for: wv) else {
+            wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
+            return
+        }
+        wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak wv] in
+            guard let wv else {
+                overlay.sheet.removeFromSuperview()
+                overlay.dim.removeFromSuperview()
+                return
+            }
+            let targetX: CGFloat = dir > 0 ? -(wv.bounds.width + 24) : (wv.bounds.width + 24)
+            UIView.animate(withDuration: 0.30, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                overlay.sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
+                overlay.dim.alpha = 0
+            }, completion: { _ in
+                overlay.sheet.removeFromSuperview()
+                overlay.dim.removeFromSuperview()
+            })
         }
     }
 }

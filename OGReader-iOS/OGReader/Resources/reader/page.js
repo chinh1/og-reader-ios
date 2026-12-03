@@ -1053,6 +1053,8 @@
       html.classList.toggle('dark', !!d); dark = !!d;
     },
     commitTurn: function () { commitTurn(); },
+    cancelTurn: function () { clearTimeout(turnTimer); pendingTurn = null; },
+    revertTurn: function (d) { clearTimeout(turnTimer); pendingTurn = null; go(page - d, false); },
     /* 104: back, full screen, closes only what lies on the page — a selection, else the note popup
        (a highlight's kept start stays: pages are being turned to find its end) */
     back: function () {
@@ -1389,16 +1391,16 @@
       book.scrollLeft = Math.max(0, Math.min(maxScroll, raw));
       return;
     }
-    if (!paged || turn !== 'curl' || !window.Oasis || !window.Oasis.dragStart) return;
+    if (!paged || (turn !== 'curl' && turn !== 'cover') || !window.Oasis || !window.Oasis.dragStart) return;
     if (!dragTurn) {
-      if (Math.abs(dx) < 14 || Math.abs(dx) < Math.abs(dy) * 1.2 || currentSelection()) return;
+      if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 1.2 || currentSelection()) return;
       var dir = dx < 0 ? 1 : -1;
       var p = page + dir;
       if (p < 0 || p > total - 1 || pendingTurn !== null) return;   /* chapter edges: the usual swipe */
       dragTurn = dir;
       pendingTurn = p;
+      clearTimeout(turnTimer);
       window.Oasis.dragStart(dir, sy / window.innerHeight, W());
-      turnTimer = setTimeout(commitTurn, 600);
     }
     window.Oasis.dragMove(m.clientX, m.clientY);
   }, { passive: true });

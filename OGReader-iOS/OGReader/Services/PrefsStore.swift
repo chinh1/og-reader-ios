@@ -112,7 +112,7 @@ final class AppSettings {
         self.defaultMarginV = defaults.object(forKey: "reader_margin_v") as? Int ?? 20
         self.defaultTheme = ReaderTheme(rawValue: defaults.string(forKey: "reader_theme") ?? "") ?? .auto
         self.defaultMode = ReaderMode(rawValue: defaults.string(forKey: "reader_mode") ?? "") ?? .page
-        self.defaultTurnStyle = TurnStyle(rawValue: defaults.string(forKey: "reader_turn_style") ?? "") ?? .slide
+        self.defaultTurnStyle = TurnStyle(rawValue: defaults.string(forKey: "reader_turn_style") ?? "") ?? .cover
         self.defaultFontId = defaults.string(forKey: "reader_font_id") ?? "serif"
         self.defaultWeight = defaults.integer(forKey: "reader_weight")
         self.defaultPublisherStyle = defaults.object(forKey: "reader_pub_style") as? Bool ?? true
