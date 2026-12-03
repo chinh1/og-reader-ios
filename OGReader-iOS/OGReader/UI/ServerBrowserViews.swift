@@ -235,6 +235,15 @@ struct OpdsBrowseView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var selectedBook: OpdsEntry?
+    @State private var selecting = false
+    @State private var selectedEntryIds: Set<String> = []
+    @State private var showRangeSheet = false
+    @State private var rangeStart = 1
+    @State private var rangeEnd = 10
+
+    private var downloadableEntries: [OpdsEntry] {
+        displayedEntries.filter { $0.readable != nil }
+    }
 
     private var activeSearchHref: String? {
         feed?.searchHref ?? rootSearchHref
@@ -306,15 +315,24 @@ struct OpdsBrowseView: View {
                     }
                 } else {
                     Button {
-                        selectedBook = entry
+                        if selecting {
+                            if selectedEntryIds.contains(entry.id) { selectedEntryIds.remove(entry.id) }
+                            else { selectedEntryIds.insert(entry.id) }
+                        } else {
+                            selectedBook = entry
+                        }
                     } label: {
                         HStack {
+                            if selecting && entry.readable != nil {
+                                Image(systemName: selectedEntryIds.contains(entry.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selectedEntryIds.contains(entry.id) ? Color.accentColor : Color.secondary)
+                            }
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(entry.title).font(.headline)
                                 if let a = entry.author { Text(a).font(.caption).foregroundStyle(.secondary) }
                             }
                             Spacer()
-                            if entry.readable != nil {
+                            if !selecting && entry.readable != nil {
                                 Image(systemName: "arrow.down.circle").foregroundStyle(Color.accentColor)
                             }
                         }
@@ -365,18 +383,82 @@ struct OpdsBrowseView: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("모두 담기") {
-                    for e in entries {
-                        if let acq = e.readable {
-                            DownloadManager.shared.enqueueBook(
-                                url: acq.href, title: e.title, author: e.author,
-                                opdsId: e.id, coverUrl: e.thumb, server: server, pinned: true
-                            )
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if selecting {
+                    Button("취소") {
+                        selecting = false
+                        selectedEntryIds.removeAll()
+                    }
+                    Button("담기(\(selectedEntryIds.count))") {
+                        let picked = downloadableEntries.filter { selectedEntryIds.contains($0.id) }
+                        enqueueAll(picked)
+                        selecting = false
+                        selectedEntryIds.removeAll()
+                    }
+                    .disabled(selectedEntryIds.isEmpty)
+                } else {
+                    Menu("담기") {
+                        Button("모두 담기 (\(downloadableEntries.count)권)") {
+                            enqueueAll(downloadableEntries)
+                        }
+                        .disabled(downloadableEntries.isEmpty)
+
+                        Button("범위 담기...") {
+                            let maxCount = max(1, downloadableEntries.count)
+                            rangeStart = 1
+                            rangeEnd = min(10, maxCount)
+                            showRangeSheet = true
+                        }
+                        .disabled(downloadableEntries.isEmpty)
+
+                        Button("선택해서 담기") {
+                            selectedEntryIds.removeAll()
+                            selecting = true
+                        }
+                        .disabled(downloadableEntries.isEmpty)
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showRangeSheet) {
+            NavigationStack {
+                let maxCount = max(1, downloadableEntries.count)
+                Form {
+                    Section("범위 지정 (총 \(downloadableEntries.count)권)") {
+                        Stepper("시작: \(rangeStart)번째", value: $rangeStart, in: 1...maxCount)
+                            .onChange(of: rangeStart) { _, val in
+                                if rangeEnd < val { rangeEnd = val }
+                            }
+                        Stepper("끝: \(rangeEnd)번째", value: $rangeEnd, in: rangeStart...maxCount)
+                    }
+                    Section("빠른 선택") {
+                        HStack {
+                            Button("1~5권") { rangeStart = 1; rangeEnd = min(5, maxCount) }
+                            Spacer()
+                            Button("1~10권") { rangeStart = 1; rangeEnd = min(10, maxCount) }
+                            Spacer()
+                            Button("전체") { rangeStart = 1; rangeEnd = maxCount }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .navigationTitle("범위 담기")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) { Button("취소") { showRangeSheet = false } }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("담기 (\(max(0, rangeEnd - rangeStart + 1))권)") {
+                            let lo = max(0, rangeStart - 1)
+                            let hi = min(downloadableEntries.count, rangeEnd)
+                            if lo < hi {
+                                enqueueAll(Array(downloadableEntries[lo..<hi]))
+                            }
+                            showRangeSheet = false
                         }
                     }
                 }
             }
+            .presentationDetents([.medium])
         }
         .task { await load(targetUrl: url, append: false) }
         .confirmationDialog(selectedBook?.title ?? "", isPresented: Binding(get: { selectedBook != nil }, set: { if !$0 { selectedBook = nil } })) {
@@ -389,6 +471,17 @@ struct OpdsBrowseView: View {
                 }
             }
             Button("취소", role: .cancel) {}
+        }
+    }
+
+    private func enqueueAll(_ list: [OpdsEntry]) {
+        for e in list {
+            if let acq = e.readable {
+                DownloadManager.shared.enqueueBook(
+                    url: acq.href, title: e.title, author: e.author,
+                    opdsId: e.id, coverUrl: e.thumb, server: server, pinned: true
+                )
+            }
         }
     }
 

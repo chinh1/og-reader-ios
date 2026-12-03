@@ -53,12 +53,15 @@ struct ComicPdfReaderView: View {
             Color.black.ignoresSafeArea()
 
             if book?.isPdf == true, let pdfDoc {
-                PdfKitRepresentable(
-                    document: pdfDoc,
-                    currentPage: $currentPage,
-                    horizontal: prefs.comicMode != .webtoon,
-                    rtl: prefs.comicMode == .rtl
-                )
+                GeometryReader { geo in
+                    PdfKitRepresentable(
+                        document: pdfDoc,
+                        currentPage: $currentPage,
+                        horizontal: prefs.comicMode != .webtoon,
+                        rtl: prefs.comicMode == .rtl,
+                        twoUp: prefs.comicMode != .webtoon && geo.size.width > geo.size.height
+                    )
+                }
                 .ignoresSafeArea()
                 .onTapGesture {
                     withAnimation { showBars.toggle() }
@@ -155,20 +158,22 @@ struct ComicPdfReaderView: View {
         } else {
             TabView(selection: $currentPage) {
                 ForEach(Array(slices.enumerated()), id: \.offset) { idx, item in
-                    ZoomableComicPage(bookId: bookId, relPath: item.path, half: item.half)
-                        .tag(idx)
-                        .onTapGesture { loc in
-                            let w = UIScreen.main.bounds.width
-                            if loc.x < w * 0.28 {
-                                let next = prefs.comicMode == .rtl ? idx + 1 : idx - 1
-                                if (0..<slices.count).contains(next) { currentPage = next }
-                            } else if loc.x > w * 0.72 {
-                                let next = prefs.comicMode == .rtl ? idx - 1 : idx + 1
-                                if (0..<slices.count).contains(next) { currentPage = next }
-                            } else {
-                                withAnimation { showBars.toggle() }
+                    ZoomableComicPage(bookId: bookId, relPath: item.path, half: item.half) { xRatio in
+                        if xRatio < 0.28 {
+                            let next = prefs.comicMode == .rtl ? idx + 1 : idx - 1
+                            if (0..<slices.count).contains(next) {
+                                withAnimation(.easeOut(duration: 0.22)) { currentPage = next }
                             }
+                        } else if xRatio > 0.72 {
+                            let next = prefs.comicMode == .rtl ? idx - 1 : idx + 1
+                            if (0..<slices.count).contains(next) {
+                                withAnimation(.easeOut(duration: 0.22)) { currentPage = next }
+                            }
+                        } else {
+                            withAnimation { showBars.toggle() }
                         }
+                    }
+                    .tag(idx)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -333,25 +338,88 @@ private struct ComicImageCell: View {
     }
 }
 
-private struct ZoomableComicPage: View {
+private struct ZoomableComicPage: UIViewRepresentable {
     let bookId: String
     let relPath: String
     let half: Int?
-    @State private var scale: CGFloat = 1
+    let onSingleTap: (CGFloat) -> Void
 
-    var body: some View {
-        GeometryReader { geo in
-            if let img = loadSlicedImage(bookId: bookId, relPath: relPath, half: half) {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .scaleEffect(scale)
-                    .gesture(MagnificationGesture().onChanged { scale = max(1, min(4, $0)) })
-                    .onTapGesture(count: 2) {
-                        withAnimation { scale = scale > 1 ? 1 : 2 }
-                    }
+    func makeCoordinator() -> Coordinator { Coordinator(onSingleTap: onSingleTap) }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let sv = UIScrollView()
+        sv.backgroundColor = .black
+        sv.minimumZoomScale = 1.0
+        sv.maximumZoomScale = 4.0
+        sv.showsVerticalScrollIndicator = false
+        sv.showsHorizontalScrollIndicator = false
+        sv.bouncesZoom = true
+        sv.delegate = context.coordinator
+
+        let iv = UIImageView()
+        iv.contentMode = .scaleAspectFit
+        iv.isUserInteractionEnabled = true
+        sv.addSubview(iv)
+        context.coordinator.imageView = iv
+        context.coordinator.scrollView = sv
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        sv.addGestureRecognizer(doubleTap)
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        sv.addGestureRecognizer(singleTap)
+
+        return sv
+    }
+
+    func updateUIView(_ uiView: UIScrollView, context: Context) {
+        context.coordinator.onSingleTap = onSingleTap
+        let key = "\(bookId)|\(relPath)|\(half ?? -1)"
+        if context.coordinator.loadedKey != key {
+            context.coordinator.loadedKey = key
+            context.coordinator.imageView?.image = loadSlicedImage(bookId: bookId, relPath: relPath, half: half)
+            uiView.zoomScale = 1.0
+        }
+        if let iv = context.coordinator.imageView, iv.frame.size != uiView.bounds.size, uiView.bounds.size.width > 0 {
+            iv.frame = uiView.bounds
+            uiView.contentSize = uiView.bounds.size
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var onSingleTap: (CGFloat) -> Void
+        weak var imageView: UIImageView?
+        weak var scrollView: UIScrollView?
+        var loadedKey: String = ""
+
+        init(onSingleTap: @escaping (CGFloat) -> Void) {
+            self.onSingleTap = onSingleTap
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            imageView
+        }
+
+        @objc func handleDoubleTap(_ gr: UITapGestureRecognizer) {
+            guard let sv = scrollView else { return }
+            if sv.zoomScale > 1.05 {
+                sv.setZoomScale(1.0, animated: true)
+            } else {
+                let pt = gr.location(in: imageView)
+                let w = sv.bounds.width / 2.2
+                let h = sv.bounds.height / 2.2
+                let rect = CGRect(x: pt.x - w / 2, y: pt.y - h / 2, width: w, height: h)
+                sv.zoom(to: rect, animated: true)
             }
+        }
+
+        @objc func handleSingleTap(_ gr: UITapGestureRecognizer) {
+            guard let sv = scrollView, sv.bounds.width > 0 else { return }
+            let pt = gr.location(in: sv)
+            onSingleTap(pt.x / sv.bounds.width)
         }
     }
 }
@@ -371,6 +439,7 @@ private struct PdfKitRepresentable: UIViewRepresentable {
     @Binding var currentPage: Int
     let horizontal: Bool
     let rtl: Bool
+    let twoUp: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -384,8 +453,15 @@ private struct PdfKitRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: PDFView, context: Context) {
-        uiView.displayMode = horizontal ? .singlePage : .singlePageContinuous
-        uiView.displayDirection = horizontal ? .horizontal : .vertical
+        if horizontal {
+            uiView.displayMode = twoUp ? .twoUp : .singlePage
+            uiView.displayDirection = .horizontal
+            uiView.usePageViewController(true, withViewOptions: nil)
+        } else {
+            uiView.usePageViewController(false, withViewOptions: nil)
+            uiView.displayMode = .singlePageContinuous
+            uiView.displayDirection = .vertical
+        }
         uiView.displaysRTL = rtl
         if let target = document.page(at: currentPage), uiView.currentPage != target {
             uiView.go(to: target)

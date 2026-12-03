@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct OGReaderApp: App {
+    @State private var selectedTab = 0
     @State private var openingBook: BookEntity?
     @State private var showAudioPlayer = false
     private let settings = AppSettings.shared
@@ -10,11 +11,40 @@ struct OGReaderApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack(alignment: .bottom) {
-                LibraryView(openingBook: $openingBook, showAudioPlayer: $showAudioPlayer)
-                    .padding(.bottom, AudioPlaybackManager.shared.book != nil ? 60 : 0)
+                TabView(selection: $selectedTab) {
+                    LibraryView(
+                        openingBook: $openingBook,
+                        showAudioPlayer: $showAudioPlayer,
+                        onGoServers: { selectedTab = 1 }
+                    )
+                    .tabItem { Label("라이브러리", systemImage: "books.vertical") }
+                    .tag(0)
 
-                AudioMiniBar {
-                    showAudioPlayer = true
+                    NavigationStack {
+                        ServerListView()
+                    }
+                    .tabItem { Label("서버", systemImage: "server.rack") }
+                    .tag(1)
+
+                    NavigationStack {
+                        HighlightsHubView()
+                    }
+                    .tabItem { Label("하이라이트", systemImage: "highlighter") }
+                    .tag(2)
+
+                    NavigationStack {
+                        SettingsView()
+                    }
+                    .tabItem { Label("설정", systemImage: "gearshape") }
+                    .tag(3)
+                }
+                .tint(Color(red: 0.12, green: 0.31, blue: 0.24))
+
+                if AudioPlaybackManager.shared.book != nil {
+                    AudioMiniBar {
+                        showAudioPlayer = true
+                    }
+                    .padding(.bottom, 49)
                 }
             }
             .preferredColorScheme(settings.themeMode.preferredColorScheme)

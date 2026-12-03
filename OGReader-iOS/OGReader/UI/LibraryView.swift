@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @Binding var openingBook: BookEntity?
     @Binding var showAudioPlayer: Bool
+    var onGoServers: (() -> Void)? = nil
 
     private let db = AppDatabase.shared
     private let settings = AppSettings.shared
@@ -20,6 +21,7 @@ struct LibraryView: View {
     @State private var selecting = false
     @State private var selectedIds: Set<String> = []
 
+    @State private var showAddSheet = false
     @State private var showFileImporter = false
     @State private var showAudioFolderImporter = false
     @State private var showCreateCollection = false
@@ -27,6 +29,24 @@ struct LibraryView: View {
     @State private var activeBookInfo: BookEntity?
     @State private var navPath = NavigationPath()
     @State private var errorMsg: String?
+
+    private var shelfBg: Color {
+        Color(uiColor: UIColor { tc in
+            tc.userInterfaceStyle == .dark
+                ? .systemBackground
+                : UIColor(red: 0.980, green: 0.973, blue: 0.957, alpha: 1) // #FAF8F4
+        })
+    }
+
+    private var chipBg: Color {
+        Color(uiColor: UIColor { tc in
+            tc.userInterfaceStyle == .dark
+                ? UIColor.secondarySystemBackground
+                : UIColor(red: 0.937, green: 0.925, blue: 0.894, alpha: 1) // #EFECE4
+        })
+    }
+
+    private let brandGreen = Color(red: 0.12, green: 0.31, blue: 0.24)
 
     enum Dest: Hashable {
         case servers, highlights, reviews, stats, storage, downloads, settings
@@ -76,22 +96,21 @@ struct LibraryView: View {
         NavigationStack(path: $navPath) {
             VStack(spacing: 0) {
                 tabBar
-                filterBar
 
                 if filteredBooks.isEmpty {
                     ContentUnavailableView {
                         Label("책이 없습니다", systemImage: "books.vertical")
                     } description: {
-                        Text("상단 + 버튼이나 메뉴에서 서버·파일을 가져와 보세요.")
+                        Text("오른쪽 위 + 버튼을 눌러 책이나 서버를 추가해 보세요.")
                     } actions: {
-                        Button("서버에서 찾기") { navPath.append(Dest.servers) }
+                        Button("책 추가하기") { showAddSheet = true }
                             .buttonStyle(.borderedProminent)
-                        Button("파일 가져오기") { showFileImporter = true }
-                            .buttonStyle(.bordered)
+                            .tint(brandGreen)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if tileView {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 14)], spacing: 16) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 14, alignment: .top)], spacing: 18) {
                             ForEach(filteredBooks) { book in
                                 BookTileView(
                                     book: book,
@@ -107,7 +126,9 @@ struct LibraryView: View {
                                 .contextMenu { bookContextMenu(book) }
                             }
                         }
-                        .padding()
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .padding(.bottom, AudioPlaybackManager.shared.book != nil ? 64 : 10)
                     }
                 } else {
                     List {
@@ -118,38 +139,24 @@ struct LibraryView: View {
                                 selecting: selecting,
                                 aheadPct: KoSyncService.shared.aheadByBookId[book.id]
                             )
+                            .listRowBackground(shelfBg)
                             .contentShape(Rectangle())
                             .onTapGesture { handleBookTap(book) }
                             .contextMenu { bookContextMenu(book) }
                         }
                     }
                     .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
 
                 if selecting {
                     batchActionBar
                 }
             }
-            .navigationTitle("OG Reader")
+            .background(shelfBg.ignoresSafeArea())
+            .navigationTitle("서재")
             .searchable(text: $searchText, prompt: "제목 · 저자 · 초성(ㅇㅍㅅ)")
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        Button { navPath.append(Dest.servers) } label: { Label("서버에서 책 찾기", systemImage: "server.rack") }
-                        Button { showFileImporter = true } label: { Label("파일 가져오기 (EPUB·CBZ·PDF·TXT)", systemImage: "doc.badge.plus") }
-                        Button { showAudioFolderImporter = true } label: { Label("오디오북 파일 가져오기", systemImage: "headphones") }
-                        Divider()
-                        Button { navPath.append(Dest.highlights) } label: { Label("하이라이트 모음", systemImage: "highlighter") }
-                        Button { navPath.append(Dest.reviews) } label: { Label("독후감", systemImage: "square.and.pencil") }
-                        Button { navPath.append(Dest.stats) } label: { Label("독서 통계", systemImage: "chart.bar") }
-                        Divider()
-                        Button { navPath.append(Dest.storage) } label: { Label("보관함 관리", systemImage: "internaldrive") }
-                        Button { navPath.append(Dest.downloads) } label: { Label("받기 관리", systemImage: "arrow.down.circle") }
-                        Button { navPath.append(Dest.settings) } label: { Label("설정", systemImage: "gearshape") }
-                    } label: {
-                        Image(systemName: "line.3.horizontal")
-                    }
-                }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if selecting {
                         Button("완료") {
@@ -158,9 +165,10 @@ struct LibraryView: View {
                         }
                     } else {
                         Button {
-                            navPath.append(Dest.servers)
+                            showAddSheet = true
                         } label: {
                             Image(systemName: "plus")
+                                .fontWeight(.medium)
                         }
                         Menu {
                             Picker("정렬", selection: $sort) {
@@ -170,11 +178,21 @@ struct LibraryView: View {
                             Divider()
                             Button(tileView ? "목록으로 보기" : "타일로 보기") { tileView.toggle() }
                             Button("여러 권 고르기") { selecting = true }
+                            Divider()
+                            Button { navPath.append(Dest.reviews) } label: { Label("독후감", systemImage: "square.and.pencil") }
+                            Button { navPath.append(Dest.stats) } label: { Label("독서 통계", systemImage: "chart.bar") }
+                            Button { navPath.append(Dest.storage) } label: { Label("보관함 관리", systemImage: "internaldrive") }
+                            Button { navPath.append(Dest.downloads) } label: { Label("받기 관리", systemImage: "arrow.down.circle") }
                         } label: {
                             Image(systemName: "ellipsis.circle")
                         }
                     }
                 }
+            }
+            .sheet(isPresented: $showAddSheet) {
+                addBookSheet
+                    .presentationDetents([.height(310)])
+                    .presentationDragIndicator(.visible)
             }
             .navigationDestination(for: Dest.self) { dest in
                 switch dest {
@@ -235,22 +253,14 @@ struct LibraryView: View {
                     } label: {
                         Text(tab.rawValue)
                             .font(.subheadline.weight(selectedTab == tab ? .semibold : .regular))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(selectedTab == tab ? Color.accentColor : Color.secondary.opacity(0.12), in: Capsule())
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(selectedTab == tab ? brandGreen : chipBg, in: Capsule())
                             .foregroundStyle(selectedTab == tab ? Color.white : Color.primary)
                     }
                     .buttonStyle(.plain)
                 }
-            }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-        }
-    }
 
-    private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
                 Menu {
                     Button("전체 책") { selectedCollectionId = nil }
                     ForEach(db.collections) { c in
@@ -261,15 +271,78 @@ struct LibraryView: View {
                 } label: {
                     let label = db.collections.first(where: { $0.id == selectedCollectionId })?.name ?? "컬렉션"
                     Label(label, systemImage: "books.vertical")
-                        .font(.caption)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(selectedCollectionId != nil ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.1), in: Capsule())
+                        .font(.subheadline.weight(selectedCollectionId != nil ? .semibold : .regular))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(selectedCollectionId != nil ? brandGreen : chipBg, in: Capsule())
+                        .foregroundStyle(selectedCollectionId != nil ? Color.white : Color.primary)
                 }
             }
-            .padding(.horizontal)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
+    }
+
+    private var addBookSheet: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("책 추가")
+                .font(.system(.title3, design: .serif).bold())
+                .padding(.top, 8)
+
+            addSheetRow(
+                icon: "doc.badge.plus",
+                title: "파일 가져오기",
+                subtitle: "EPUB · CBZ · PDF · TXT"
+            ) {
+                showAddSheet = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showFileImporter = true }
+            }
+
+            addSheetRow(
+                icon: "headphones",
+                title: "오디오북 가져오기",
+                subtitle: "기기에서 음성 파일 선택"
+            ) {
+                showAddSheet = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showAudioFolderImporter = true }
+            }
+
+            addSheetRow(
+                icon: "server.rack",
+                title: "서버에서 책 찾기",
+                subtitle: "OPDS · 북오아시스 서버 탐색"
+            ) {
+                showAddSheet = false
+                if let onGoServers {
+                    onGoServers()
+                } else {
+                    navPath.append(Dest.servers)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(shelfBg.ignoresSafeArea())
+    }
+
+    private func addSheetRow(icon: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(chipBg)
+                    .frame(width: 42, height: 42)
+                    .overlay(Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(brandGreen))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var batchActionBar: some View {
@@ -404,6 +477,48 @@ struct LibraryView: View {
     }
 }
 
+private enum TitleDisplay {
+    static func split(_ raw: String, author: String?, progress: Float, aheadPct: Float?) -> (title: String, meta: String?) {
+        var working = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var extras: [String] = []
+        if let regex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]"#) {
+            let ns = working as NSString
+            let matches = regex.matches(in: working, range: NSRange(location: 0, length: ns.length))
+            for (idx, m) in matches.enumerated() {
+                if m.numberOfRanges > 1 {
+                    let inner = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                    if idx > 0 && !inner.isEmpty { extras.append(inner) }
+                }
+            }
+            let stripped = regex.stringByReplacingMatches(in: working, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !stripped.isEmpty { working = stripped }
+        }
+        if let volRange = working.range(of: #"#\d+$"#, options: .regularExpression) {
+            let vol = String(working[volRange])
+            let base = working[..<volRange.lowerBound].trimmingCharacters(in: .whitespaces)
+            if !base.isEmpty {
+                working = base
+                extras.append(vol)
+            }
+        }
+        var metaParts: [String] = []
+        if let a = author?.trimmingCharacters(in: .whitespaces), !a.isEmpty {
+            metaParts.append(a)
+        }
+        for e in extras where !metaParts.contains(e) {
+            metaParts.append(e)
+        }
+        if let aheadPct {
+            metaParts.append("다른 기기 \(Int(aheadPct * 100))%")
+        } else if progress > 0 {
+            metaParts.append("\(Int(progress * 100))%")
+        }
+        return (working, metaParts.isEmpty ? nil : metaParts.joined(separator: " · "))
+    }
+}
+
 private struct BookTileView: View {
     let book: BookEntity
     let isSelected: Bool
@@ -411,48 +526,63 @@ private struct BookTileView: View {
     let aheadPct: Float?
 
     var body: some View {
+        let parsed = TitleDisplay.split(book.title, author: book.author, progress: book.progress, aheadPct: aheadPct)
+        let isDownloaded = BookStore.shared.hasBookFiles(book.id) || AudioDownloadManager.shared.isBookKept(rowId: book.id)
+
         VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .bottomTrailing) {
-                BookCoverView(book: book)
+            ZStack {
+                Color.clear
                     .aspectRatio(2 / 3, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(isSelected ? Color.accentColor : Color.gray.opacity(0.2), lineWidth: isSelected ? 3 : 0.5))
-
-                if selecting {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.white)
-                        .padding(6)
-                } else {
-                    Image(systemName: book.pinned && (BookStore.shared.hasBookFiles(book.id) || AudioDownloadManager.shared.isBookKept(rowId: book.id)) ? "arrow.down.circle.fill" : "cloud")
-                        .font(.caption)
-                        .foregroundStyle(book.pinned ? Color.green : Color.secondary)
-                        .padding(5)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .padding(5)
-                }
+                    .overlay(
+                        BookCoverView(book: book, displayTitle: parsed.title)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(alignment: .bottom) {
+                        if book.progress > 0 {
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(Color.black.opacity(0.18))
+                                    Rectangle()
+                                        .fill(book.isFinished ? Color.green : Color(red: 0.12, green: 0.31, blue: 0.24))
+                                        .frame(width: g.size.width * CGFloat(min(1, max(0, book.progress))))
+                                }
+                            }
+                            .frame(height: 2.5)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(isSelected ? Color.accentColor : Color.black.opacity(0.06), lineWidth: isSelected ? 3 : 0.5))
+                    .shadow(color: .black.opacity(0.08), radius: 5, x: 0, y: 2)
+                    .overlay(alignment: .topTrailing) {
+                        if selecting {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.white)
+                                .padding(7)
+                        } else if !isDownloaded {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 24, height: 24)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .padding(6)
+                        }
+                    }
             }
 
-            if book.progress > 0 {
-                ProgressView(value: Double(book.progress))
-                    .tint(book.isFinished ? .green : .accentColor)
-            }
-
-            Text(book.title)
-                .font(.caption.weight(.medium))
+            Text(parsed.title)
+                .font(.system(.caption, design: .serif).weight(.semibold))
                 .lineLimit(2)
+                .multilineTextAlignment(.leading)
 
-            if let aheadPct {
-                Text("다른 기기 \(Int(aheadPct * 100))%")
-                    .font(.caption2)
-                    .foregroundStyle(Color.accentColor)
-            } else if let author = book.author, !author.isEmpty {
-                Text(author)
+            if let meta = parsed.meta {
+                Text(meta)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
@@ -463,27 +593,20 @@ private struct BookRowView: View {
     let aheadPct: Float?
 
     var body: some View {
+        let parsed = TitleDisplay.split(book.title, author: book.author, progress: book.progress, aheadPct: aheadPct)
         HStack(spacing: 12) {
             if selecting {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
             }
-            BookCoverView(book: book)
-                .frame(width: 48, height: 68)
+            BookCoverView(book: book, displayTitle: parsed.title)
+                .frame(width: 48, height: 72)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
 
             VStack(alignment: .leading, spacing: 4) {
-                Text(book.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                if let author = book.author { Text(author).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                HStack(spacing: 8) {
-                    Text(book.format.uppercased()).font(.caption2).padding(.horizontal, 6).padding(.vertical, 2).background(Color.secondary.opacity(0.15), in: Capsule())
-                    if book.progress > 0 {
-                        Text("\(Int(book.progress * 100))%").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                    if let aheadPct {
-                        Text("다른 기기 \(Int(aheadPct * 100))%").font(.caption2).foregroundStyle(Color.accentColor)
-                    }
-                }
+                Text(parsed.title).font(.system(.subheadline, design: .serif).weight(.semibold)).lineLimit(2)
+                if let meta = parsed.meta { Text(meta).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                Text(book.format.uppercased()).font(.caption2).padding(.horizontal, 6).padding(.vertical, 2).background(Color.secondary.opacity(0.15), in: Capsule())
             }
             Spacer()
         }
@@ -492,23 +615,52 @@ private struct BookRowView: View {
 
 struct BookCoverView: View {
     let book: BookEntity
+    var displayTitle: String? = nil
+
+    private static let palette: [(bg: Color, fg: Color)] = [
+        (Color(red: 0.77, green: 0.81, blue: 0.77), Color(red: 0.14, green: 0.21, blue: 0.17)), // sage
+        (Color(red: 0.85, green: 0.78, blue: 0.73), Color(red: 0.25, green: 0.16, blue: 0.13)), // warm clay
+        (Color(red: 0.75, green: 0.79, blue: 0.85), Color(red: 0.14, green: 0.19, blue: 0.27)), // slate blue
+        (Color(red: 0.82, green: 0.78, blue: 0.84), Color(red: 0.22, green: 0.16, blue: 0.25)), // muted plum
+        (Color(red: 0.85, green: 0.82, blue: 0.72), Color(red: 0.24, green: 0.20, blue: 0.12)), // parchment
+        (Color(red: 0.75, green: 0.81, blue: 0.82), Color(red: 0.13, green: 0.21, blue: 0.22)), // eucalyptus
+    ]
+
+    private var autoTheme: (bg: Color, fg: Color) {
+        let h = book.title.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        return Self.palette[abs(h) % Self.palette.count]
+    }
 
     var body: some View {
         let coverURL = BookStore.shared.coverURL(for: book.id)
         if let img = UIImage(contentsOfFile: coverURL.path) {
-            Image(uiImage: img).resizable().scaledToFill()
+            GeometryReader { g in
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: g.size.width, height: g.size.height)
+                    .clipped()
+            }
         } else {
+            let theme = autoTheme
+            let shown = displayTitle ?? book.title
             ZStack {
-                Color.accentColor.opacity(0.14)
-                VStack(spacing: 6) {
-                    Image(systemName: book.isAudiobook ? "headphones" : (book.isComic ? "photo.on.rectangle" : (book.isPdf ? "doc.richtext" : "book.closed")))
-                        .font(.title2)
-                        .foregroundStyle(Color.accentColor)
-                    Text(book.title)
-                        .font(.caption2)
+                theme.bg
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(theme.fg.opacity(0.22), lineWidth: 1)
+                    .padding(6)
+                VStack(spacing: 8) {
+                    Text(shown)
+                        .font(.system(.subheadline, design: .serif).weight(.medium))
+                        .foregroundStyle(theme.fg)
                         .multilineTextAlignment(.center)
-                        .lineLimit(3)
-                        .padding(.horizontal, 6)
+                        .lineLimit(4)
+                        .padding(.horizontal, 14)
+                    if book.isAudiobook {
+                        Image(systemName: "headphones")
+                            .font(.caption)
+                            .foregroundStyle(theme.fg.opacity(0.65))
+                    }
                 }
             }
         }
