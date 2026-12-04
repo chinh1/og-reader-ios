@@ -199,20 +199,6 @@ struct EpubReaderView: View {
         )) { box in
             FullImageViewer(urlString: box.url)
         }
-        .fileImporter(
-            isPresented: $showFontImporter,
-            allowedContentTypes: [UTType(filenameExtension: "ttf") ?? .data, UTType(filenameExtension: "otf") ?? .data],
-            allowsMultipleSelection: true
-        ) { res in
-            if case .success(let urls) = res {
-                for u in urls {
-                    if let opt = try? FontManager.shared.importFont(from: u) {
-                        prefs.fontId = opt.id
-                    }
-                }
-                reloadCurrentChapter(start: chapterFraction)
-            }
-        }
     }
 
     // MARK: - Top & Bottom Bars
@@ -501,6 +487,30 @@ struct EpubReaderView: View {
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .shadow(radius: 12)
         .padding()
+        .fileImporter(
+            isPresented: $showFontImporter,
+            allowedContentTypes: [.font, UTType(filenameExtension: "ttf") ?? .font, UTType(filenameExtension: "otf") ?? .font, .data],
+            allowsMultipleSelection: true
+        ) { res in
+            switch res {
+            case .success(let urls):
+                var importedCount = 0
+                for u in urls {
+                    if let opt = try? FontManager.shared.importFont(from: u) {
+                        prefs.fontId = opt.id
+                        importedCount += 1
+                    }
+                }
+                if importedCount > 0 {
+                    toastMsg = "글꼴 \(importedCount)개 추가됨"
+                    reloadCurrentChapter(start: chapterFraction)
+                } else {
+                    toastMsg = "지원하지 않는 글꼴 파일입니다 (.ttf/.otf)"
+                }
+            case .failure(let err):
+                toastMsg = "글꼴 가져오기 실패: \(err.localizedDescription)"
+            }
+        }
     }
 
     // MARK: - Menu Sheet (TOC, Search, Bookmarks, Highlights, AI)

@@ -386,6 +386,10 @@ final class FontManager {
     }
 
     func importFont(from sourceURL: URL) throws -> FontOption {
+        let ext = sourceURL.pathExtension.lowercased()
+        guard ["ttf", "otf", "woff", "woff2"].contains(ext) else {
+            throw NSError(domain: "FontManager", code: 1, userInfo: [NSLocalizedDescriptionKey: "지원하지 않는 글꼴 형식입니다: .\(ext)"])
+        }
         let access = sourceURL.startAccessingSecurityScopedResource()
         defer { if access { sourceURL.stopAccessingSecurityScopedResource() } }
         let dest = fontsDir.appendingPathComponent(sourceURL.lastPathComponent)
@@ -411,16 +415,18 @@ final class FontManager {
         let cssFile = fontsDir.appendingPathComponent(cssName)
         let ext = url.pathExtension.lowercased()
         let fmt = ext == "otf" ? "opentype" : (ext == "woff2" ? "woff2" : (ext == "woff" ? "woff" : "truetype"))
+        let encodedFont = url.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? url.lastPathComponent
+        let encodedCss = cssName.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cssName
         let css = """
         @font-face {
           font-family: 'OGCustom-\(name)';
-          src: url('ogreader://local/fonts/\(url.lastPathComponent)') format('\(fmt)');
+          src: url('ogreader://local/fonts/\(encodedFont)') format('\(fmt)');
           font-weight: normal;
           font-style: normal;
         }
         """
         try? css.write(to: cssFile, atomically: true, encoding: .utf8)
-        return "ogreader://local/fonts/\(cssName)"
+        return "ogreader://local/fonts/\(encodedCss)"
     }
 }
 

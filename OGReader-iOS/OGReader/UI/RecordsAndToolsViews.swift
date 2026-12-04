@@ -60,6 +60,8 @@ struct HighlightsHubView: View {
                 for i in idx { db.deleteHighlight(id: filtered[i].id) }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(AppSettings.shared.themeMode.readerTheme?.bgColor ?? Color(.systemGroupedBackground))
         .navigationTitle("하이라이트 (\(filtered.count))")
         .searchable(text: $query, prompt: "하이라이트·메모 검색")
         .toolbar {

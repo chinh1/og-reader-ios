@@ -1050,6 +1050,13 @@
     jumpBy: function (k) { stopSlide(); page = Math.max(0, Math.min(total - 1, page + k)); book.scrollLeft = page * W(); report(); },
     setTheme: function (vars, d) {
       for (var k in vars) html.style.setProperty(k, vars[k]);
+      var bg = vars['--bg'] || '';
+      var fg = vars['--fg'] || '';
+      html.style.backgroundColor = bg;
+      if (document.body) {
+        document.body.style.backgroundColor = bg;
+        document.body.style.color = fg;
+      }
       html.classList.toggle('dark', !!d); dark = !!d;
     },
     commitTurn: function () { commitTurn(); },

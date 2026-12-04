@@ -34,6 +34,8 @@ struct ServerListView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(AppSettings.shared.themeMode.readerTheme?.bgColor ?? Color(.systemGroupedBackground))
         .navigationTitle("서버에서 찾기")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

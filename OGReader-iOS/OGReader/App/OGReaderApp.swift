@@ -5,6 +5,7 @@ struct OGReaderApp: App {
     @State private var selectedTab = 0
     @State private var openingBook: BookEntity?
     @State private var showAudioPlayer = false
+    @State private var openAlertMessage: String?
     private let settings = AppSettings.shared
     private let downloads = DownloadManager.shared
 
@@ -65,9 +66,22 @@ struct OGReaderApp: App {
                 }
             }
             .onOpenURL { url in
-                if let imported = try? BookStore.shared.importBook(from: url, pinned: true) {
+                let ext = url.pathExtension.lowercased()
+                if ["ttf", "otf", "woff", "woff2"].contains(ext) {
+                    do {
+                        let opt = try FontManager.shared.importFont(from: url)
+                        openAlertMessage = "글꼴이 추가되었습니다: \(opt.label)"
+                    } catch {
+                        openAlertMessage = "글꼴 가져오기 실패: \(error.localizedDescription)"
+                    }
+                } else if let imported = try? BookStore.shared.importBook(from: url, pinned: true) {
                     openingBook = imported
                 }
+            }
+            .alert("알림", isPresented: Binding(get: { openAlertMessage != nil }, set: { if !$0 { openAlertMessage = nil } })) {
+                Button("확인", role: .cancel) {}
+            } message: {
+                Text(openAlertMessage ?? "")
             }
         }
     }

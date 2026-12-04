@@ -133,14 +133,25 @@ struct SettingsView: View {
                 NavigationLink("오픈소스 라이선스") { MarkdownDocView(title: "라이선스", filename: "licenses") }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(settings.themeMode.readerTheme?.bgColor ?? Color(.systemGroupedBackground))
         .navigationTitle("설정")
         .fileImporter(
             isPresented: $showFontImporter,
-            allowedContentTypes: [UTType(filenameExtension: "ttf") ?? .data, UTType(filenameExtension: "otf") ?? .data],
+            allowedContentTypes: [.font, UTType(filenameExtension: "ttf") ?? .font, UTType(filenameExtension: "otf") ?? .font, .data],
             allowsMultipleSelection: true
         ) { res in
-            if case .success(let urls) = res {
-                for u in urls { _ = try? FontManager.shared.importFont(from: u) }
+            switch res {
+            case .success(let urls):
+                var names: [String] = []
+                for u in urls {
+                    if let opt = try? FontManager.shared.importFont(from: u) {
+                        names.append(opt.label)
+                    }
+                }
+                statusMessage = names.isEmpty ? "글꼴 파일을 가져오지 못했습니다 (.ttf/.otf만 지원)." : "글꼴 추가됨: \(names.joined(separator: ", "))"
+            case .failure(let err):
+                statusMessage = "글꼴 가져오기 실패: \(err.localizedDescription)"
             }
         }
         .alert("백업에 책 파일도 포함할까요?", isPresented: $showBackupAlert) {
