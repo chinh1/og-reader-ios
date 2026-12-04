@@ -35,9 +35,15 @@ enum Cloud115Error: LocalizedError {
 final class Cloud115Client {
     static let shared = Cloud115Client()
 
-    private let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    private let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 115Browser/27.0.5.7"
+    private let session: URLSession
 
-    private init() {}
+    private init() {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        self.session = URLSession(configuration: cfg)
+    }
 
     // MARK: - QR Code Login
 
@@ -156,7 +162,7 @@ final class Cloud115Client {
             URLQueryItem(name: "format", value: "json")
         ]
         let req = authedRequest(url: comps.url!, cookie: cleanCookie)
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, _) = try await session.data(for: req)
         return try parseFileList(data: data)
     }
 
@@ -173,7 +179,7 @@ final class Cloud115Client {
             URLQueryItem(name: "format", value: "json")
         ]
         let req = authedRequest(url: comps.url!, cookie: cleanCookie)
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, _) = try await session.data(for: req)
         return try parseFileList(data: data)
     }
 
@@ -207,7 +213,10 @@ final class Cloud115Client {
             URLQueryItem(name: "_", value: "\(ms)")
         ]
         let req = authedRequest(url: comps.url!, cookie: cookie)
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
+            throw Cloud115Error.apiError("링크 조회 HTTP \(http.statusCode)")
+        }
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         if let state = obj?["state"] as? Bool, !state {
             let msg = (obj?["message"] as? String) ?? (obj?["error"] as? String) ?? "다운로드 URL 오류"
@@ -221,10 +230,34 @@ final class Cloud115Client {
 
     func downloadAndImport(item: Cloud115Item, cookie: String) async throws -> String {
         let fileURL = try await fetchDownloadURL(pickcode: item.pickcode, cookie: cookie)
-        let req = authedRequest(url: fileURL, cookie: cookie)
-        let (tmpLocal, resp) = try await URLSession.shared.download(for: req)
-        if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
-            throw Cloud115Error.apiError("HTTP \(http.statusCode)")
+        let cleanCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let candidates: [(sendCookie: Bool, sendReferer: Bool)] = [
+            (true, true),
+            (false, true),
+            (false, false)
+        ]
+
+        var downloadedLocal: URL?
+        var lastStatus = 0
+        for c in candidates {
+            var req = URLRequest(url: fileURL)
+            req.setValue(ua, forHTTPHeaderField: "User-Agent")
+            if c.sendCookie { req.setValue(cleanCookie, forHTTPHeaderField: "Cookie") }
+            if c.sendReferer { req.setValue("https://115.com/", forHTTPHeaderField: "Referer") }
+            let (tmp, resp) = try await session.download(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            if code < 400 {
+                downloadedLocal = tmp
+                break
+            }
+            try? FileManager.default.removeItem(at: tmp)
+            lastStatus = code
+            if code != 403 { break }
+        }
+
+        guard let tmpLocal = downloadedLocal else {
+            throw Cloud115Error.apiError("다운로드 HTTP \(lastStatus) (\(fileURL.host ?? ""))")
         }
         let targetTmp = FileManager.default.temporaryDirectory.appendingPathComponent(item.name)
         try? FileManager.default.removeItem(at: targetTmp)
