@@ -205,7 +205,26 @@ final class Cloud115Client {
 
     // MARK: - Download
 
-    func fetchDownloadURL(pickcode: String, cookie: String) async throws -> URL {
+    private final class RedirectHeaderDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest
+        ) async -> URLRequest? {
+            var r = request
+            if let orig = task.originalRequest {
+                if let ua = orig.value(forHTTPHeaderField: "User-Agent") { r.setValue(ua, forHTTPHeaderField: "User-Agent") }
+                if let ck = orig.value(forHTTPHeaderField: "Cookie") { r.setValue(ck, forHTTPHeaderField: "Cookie") }
+                if let rf = orig.value(forHTTPHeaderField: "Referer") { r.setValue(rf, forHTTPHeaderField: "Referer") }
+            }
+            return r
+        }
+    }
+
+    private let redirectDelegate = RedirectHeaderDelegate()
+
+    func fetchDownloadURL(pickcode: String, cookie: String) async throws -> (url: URL, extraCookies: String) {
         let ms = Int64(Date().timeIntervalSince1970 * 1000)
         var comps = URLComponents(string: "https://webapi.115.com/files/download")!
         comps.queryItems = [
@@ -217,6 +236,15 @@ final class Cloud115Client {
         if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
             throw Cloud115Error.apiError("링크 조회 HTTP \(http.statusCode)")
         }
+        var extra = ""
+        if let http = resp as? HTTPURLResponse,
+           let fields = http.allHeaderFields as? [String: String],
+           let respURL = http.url {
+            let setCookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: respURL)
+            if !setCookies.isEmpty {
+                extra = setCookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+            }
+        }
         let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         if let state = obj?["state"] as? Bool, !state {
             let msg = (obj?["message"] as? String) ?? (obj?["error"] as? String) ?? "다운로드 URL 오류"
@@ -225,12 +253,14 @@ final class Cloud115Client {
         guard let str = obj?["file_url"] as? String, let url = URL(string: str) else {
             throw Cloud115Error.missingDownloadURL
         }
-        return url
+        return (url, extra)
     }
 
     func downloadAndImport(item: Cloud115Item, cookie: String) async throws -> String {
-        let fileURL = try await fetchDownloadURL(pickcode: item.pickcode, cookie: cookie)
-        let cleanCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dl = try await fetchDownloadURL(pickcode: item.pickcode, cookie: cookie)
+        let fileURL = dl.url
+        let baseCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mergedCookie = dl.extraCookies.isEmpty ? baseCookie : "\(baseCookie); \(dl.extraCookies)"
 
         let candidates: [(sendCookie: Bool, sendReferer: Bool)] = [
             (true, true),
@@ -240,16 +270,22 @@ final class Cloud115Client {
 
         var downloadedLocal: URL?
         var lastStatus = 0
+        var lastSnippet = ""
         for c in candidates {
             var req = URLRequest(url: fileURL)
             req.setValue(ua, forHTTPHeaderField: "User-Agent")
-            if c.sendCookie { req.setValue(cleanCookie, forHTTPHeaderField: "Cookie") }
+            if c.sendCookie { req.setValue(mergedCookie, forHTTPHeaderField: "Cookie") }
             if c.sendReferer { req.setValue("https://115.com/", forHTTPHeaderField: "Referer") }
-            let (tmp, resp) = try await session.download(for: req)
+            let (tmp, resp) = try await session.download(for: req, delegate: redirectDelegate)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
             if code < 400 {
                 downloadedLocal = tmp
                 break
+            }
+            if let errData = try? Data(contentsOf: tmp),
+               let errStr = String(data: errData.prefix(220), encoding: .utf8),
+               !errStr.isEmpty {
+                lastSnippet = errStr
             }
             try? FileManager.default.removeItem(at: tmp)
             lastStatus = code
@@ -257,7 +293,8 @@ final class Cloud115Client {
         }
 
         guard let tmpLocal = downloadedLocal else {
-            throw Cloud115Error.apiError("다운로드 HTTP \(lastStatus) (\(fileURL.host ?? ""))")
+            let detail = lastSnippet.isEmpty ? "" : "\n\(lastSnippet)"
+            throw Cloud115Error.apiError("다운로드 HTTP \(lastStatus) (\(fileURL.host ?? ""))\(detail)")
         }
         let targetTmp = FileManager.default.temporaryDirectory.appendingPathComponent(item.name)
         try? FileManager.default.removeItem(at: targetTmp)
