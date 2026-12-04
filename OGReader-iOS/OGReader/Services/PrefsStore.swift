@@ -119,7 +119,7 @@ final class AppSettings {
         self.defaultLiftHeads = defaults.object(forKey: "reader_lift_heads") as? Bool ?? true
         self.defaultSpreadMode = defaults.integer(forKey: "reader_spread_mode")
         self.keepScreenOn = defaults.object(forKey: "reader_keep_screen_on") as? Bool ?? true
-        self.hideStatusBar = defaults.bool(forKey: "reader_hide_status_bar")
+        self.hideStatusBar = defaults.object(forKey: "reader_hide_status_bar") as? Bool ?? true
         self.showHead = defaults.object(forKey: "reader_show_head") as? Bool ?? true
     }
 

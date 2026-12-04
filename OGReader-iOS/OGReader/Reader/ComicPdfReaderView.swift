@@ -104,6 +104,7 @@ struct ComicPdfReaderView: View {
             }
         }
         .statusBarHidden(AppSettings.shared.hideStatusBar && !showBars)
+        .persistentSystemOverlays(AppSettings.shared.hideStatusBar && !showBars ? .hidden : .automatic)
         .onAppear { setup() }
         .onDisappear { cleanup() }
         .onChange(of: currentPage) { _, newVal in

@@ -18,6 +18,13 @@ struct Cloud115QRSession {
     var qrcode: String
 }
 
+struct Cloud115Favorite: Identifiable, Codable, Hashable {
+    var id: String { "\(serverId)_\(cid)" }
+    var serverId: String
+    var cid: String
+    var name: String
+}
+
 enum Cloud115Error: LocalizedError {
     case invalidCookie
     case apiError(String)
@@ -308,5 +315,47 @@ final class Cloud115Client {
         }
         let book = try BookStore.shared.importBook(from: targetTmp, pinned: true)
         return "서재에 추가됨: \(book.title)"
+    }
+
+    // MARK: - Favorite Folders
+
+    private let favKey = "cloud115_favorite_folders_v1"
+
+    private func loadAllFavorites() -> [Cloud115Favorite] {
+        guard let data = UserDefaults.standard.data(forKey: favKey),
+              let list = try? JSONDecoder().decode([Cloud115Favorite].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    private func saveAllFavorites(_ list: [Cloud115Favorite]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: favKey)
+        }
+    }
+
+    func favorites(for serverId: String) -> [Cloud115Favorite] {
+        loadAllFavorites().filter { $0.serverId == serverId }
+    }
+
+    func isFavorite(serverId: String, cid: String) -> Bool {
+        loadAllFavorites().contains { $0.serverId == serverId && $0.cid == cid }
+    }
+
+    func toggleFavorite(serverId: String, cid: String, name: String) {
+        var all = loadAllFavorites()
+        if let idx = all.firstIndex(where: { $0.serverId == serverId && $0.cid == cid }) {
+            all.remove(at: idx)
+        } else {
+            all.append(Cloud115Favorite(serverId: serverId, cid: cid, name: name))
+        }
+        saveAllFavorites(all)
+    }
+
+    func removeFavorite(serverId: String, cid: String) {
+        var all = loadAllFavorites()
+        all.removeAll { $0.serverId == serverId && $0.cid == cid }
+        saveAllFavorites(all)
     }
 }

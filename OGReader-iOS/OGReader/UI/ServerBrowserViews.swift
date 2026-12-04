@@ -970,9 +970,32 @@ struct Cloud115BrowseView: View {
     @State private var selectedIds: Set<String> = []
     @State private var statusBanner: String?
     @State private var downloadingIds: Set<String> = []
+    @State private var favorites: [Cloud115Favorite] = []
+    @State private var isCurrentFav = false
 
     var body: some View {
         List {
+            if cid == "0" && query.isEmpty && !favorites.isEmpty {
+                Section("즐겨찾기 폴더") {
+                    ForEach(favorites) { fav in
+                        NavigationLink {
+                            Cloud115BrowseView(server: server, cid: fav.cid, title: fav.name)
+                        } label: {
+                            Label(fav.name, systemImage: "star.fill")
+                                .foregroundStyle(.primary)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                Cloud115Client.shared.removeFavorite(serverId: server.id, cid: fav.cid)
+                                refreshFavorites()
+                            } label: {
+                                Label("해제", systemImage: "star.slash")
+                            }
+                        }
+                    }
+                }
+            }
+
             if let error {
                 Text(error).foregroundStyle(.red)
             }
@@ -981,11 +1004,29 @@ struct Cloud115BrowseView: View {
             }
             ForEach(items) { item in
                 if item.isFolder {
+                    let fav = Cloud115Client.shared.isFavorite(serverId: server.id, cid: item.cid)
                     NavigationLink {
                         Cloud115BrowseView(server: server, cid: item.cid, title: item.name)
                     } label: {
-                        Label(item.name, systemImage: "folder.fill")
-                            .foregroundStyle(.primary)
+                        HStack {
+                            Label(item.name, systemImage: "folder.fill")
+                                .foregroundStyle(.primary)
+                            if fav {
+                                Spacer()
+                                Image(systemName: "star.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.yellow)
+                            }
+                        }
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button {
+                            Cloud115Client.shared.toggleFavorite(serverId: server.id, cid: item.cid, name: item.name)
+                            refreshFavorites()
+                        } label: {
+                            Label(fav ? "즐겨찾기 해제" : "즐겨찾기", systemImage: fav ? "star.slash" : "star")
+                        }
+                        .tint(.orange)
                     }
                 } else {
                     Button {
@@ -1038,6 +1079,15 @@ struct Cloud115BrowseView: View {
         .overlay { if loading && items.isEmpty { ProgressView() } }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if cid != "0" {
+                    Button {
+                        Cloud115Client.shared.toggleFavorite(serverId: server.id, cid: cid, name: title)
+                        refreshFavorites()
+                    } label: {
+                        Image(systemName: isCurrentFav ? "star.fill" : "star")
+                            .foregroundStyle(isCurrentFav ? .yellow : .primary)
+                    }
+                }
                 if selectMode && !selectedIds.isEmpty {
                     Button("받기 (\(selectedIds.count))") {
                         Task { await downloadSelected() }
@@ -1054,12 +1104,22 @@ struct Cloud115BrowseView: View {
         } message: {
             Text(statusBanner ?? "")
         }
+        .onAppear {
+            refreshFavorites()
+        }
         .task {
+            refreshFavorites()
             if items.isEmpty { await load() }
         }
         .refreshable {
+            refreshFavorites()
             await load()
         }
+    }
+
+    private func refreshFavorites() {
+        favorites = Cloud115Client.shared.favorites(for: server.id)
+        isCurrentFav = Cloud115Client.shared.isFavorite(serverId: server.id, cid: cid)
     }
 
     private func iconFor(_ name: String) -> String {

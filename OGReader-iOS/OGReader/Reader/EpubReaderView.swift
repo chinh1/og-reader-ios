@@ -166,6 +166,7 @@ struct EpubReaderView: View {
             }
         }
         .statusBarHidden(AppSettings.shared.hideStatusBar && !showBars)
+        .persistentSystemOverlays(AppSettings.shared.hideStatusBar && !showBars ? .hidden : .automatic)
         .onAppear { setupReader() }
         .onDisappear { cleanupReader() }
         .sheet(item: $activeSheet) { sheet in
@@ -391,9 +392,9 @@ struct EpubReaderView: View {
                     set: { AppSettings.shared.keepScreenOn = $0; UIApplication.shared.isIdleTimerDisabled = $0 }
                 ))
                 .font(.subheadline)
-                Toggle("상태바 숨기기", isOn: Binding(
+                Toggle("상태바 숨기기 (전체 화면)", isOn: Binding(
                     get: { AppSettings.shared.hideStatusBar },
-                    set: { AppSettings.shared.hideStatusBar = $0 }
+                    set: { AppSettings.shared.hideStatusBar = $0; reloadCurrentChapter(start: chapterFraction) }
                 ))
                 .font(.subheadline)
             } else if aaTab == 1 {
@@ -949,7 +950,7 @@ struct EpubReaderView: View {
             lineHeight: Float(prefs.lineHeight) / 10.0,
             start: start,
             anchor: anchorId,
-            padTop: AppSettings.shared.hideStatusBar ? 24 : 44,
+            padTop: AppSettings.shared.hideStatusBar ? 52 : 16,
             padBottom: 30,
             padLeft: prefs.marginH,
             padRight: prefs.marginH,
