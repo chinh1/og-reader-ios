@@ -97,7 +97,7 @@ struct EpubReaderView: View {
                     turnStyle: prefs.turnStyle,
                     controller: bridge
                 )
-                .ignoresSafeArea(.container, edges: AppSettings.shared.hideStatusBar ? .all : [])
+                .ignoresSafeArea(.container, edges: .all)
             } else {
                 ProgressView("책 여는 중...")
             }
@@ -477,6 +477,16 @@ struct EpubReaderView: View {
                         get: { prefs.marginH },
                         set: { prefs.marginH = $0; reloadCurrentChapter(start: chapterFraction) }
                     ), in: 8...56, step: 4)
+                    .labelsHidden()
+                }
+
+                HStack {
+                    Text("상하 여백 (\(prefs.marginV))")
+                    Spacer()
+                    Stepper("", value: Binding(
+                        get: { prefs.marginV },
+                        set: { prefs.marginV = $0; reloadCurrentChapter(start: chapterFraction) }
+                    ), in: 0...48, step: 4)
                     .labelsHidden()
                 }
 
@@ -958,10 +968,11 @@ struct EpubReaderView: View {
             padTop: {
                 let hide = AppSettings.shared.hideStatusBar
                 let head = AppSettings.shared.showHead
-                if hide { return head ? 64 : 46 }
-                return head ? 32 : 10
+                let v = prefs.marginV
+                if hide { return (head ? 38 : 14) + v }
+                return (head ? 72 : 52) + (v / 2)
             }(),
-            padBottom: AppSettings.shared.hideStatusBar ? 20 : 28,
+            padBottom: AppSettings.shared.hideStatusBar ? max(8, prefs.marginV) : max(28, prefs.marginV),
             padLeft: prefs.marginH,
             padRight: prefs.marginH,
             turn: prefs.turnStyle.rawValue,

@@ -158,9 +158,16 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     }
 
     private func makeCoverOverlay(for wv: WKWebView) -> (sheet: UIView, dim: UIView)? {
-        guard let snap = wv.snapshotView(afterScreenUpdates: false) else { return nil }
+        guard wv.bounds.width > 0, wv.bounds.height > 0 else { return nil }
+        let renderer = UIGraphicsImageRenderer(bounds: wv.bounds)
+        let image = renderer.image { _ in
+            wv.drawHierarchy(in: wv.bounds, afterScreenUpdates: false)
+        }
+        let snap = UIImageView(image: image)
+        snap.contentMode = .scaleToFill
+
         let dim = UIView(frame: wv.bounds)
-        dim.backgroundColor = UIColor.black.withAlphaComponent(0.18)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.24)
         dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         dim.isUserInteractionEnabled = false
 
@@ -168,14 +175,16 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         sheet.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         sheet.isUserInteractionEnabled = false
         sheet.layer.shadowColor = UIColor.black.cgColor
-        sheet.layer.shadowOpacity = 0.22
-        sheet.layer.shadowRadius = 16
-        sheet.layer.shadowOffset = CGSize(width: 4, height: 0)
+        sheet.layer.shadowOpacity = 0.26
+        sheet.layer.shadowRadius = 22
+        sheet.layer.shadowOffset = CGSize(width: 6, height: 0)
 
         let card = UIView(frame: sheet.bounds)
         card.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        card.layer.cornerRadius = 18
+        card.layer.cornerRadius = 42
+        card.layer.cornerCurve = .continuous
         card.layer.masksToBounds = true
+        card.clipsToBounds = true
         snap.frame = card.bounds
         snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         card.addSubview(snap)
