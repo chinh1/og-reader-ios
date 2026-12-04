@@ -1,5 +1,6 @@
 import SwiftUI
 import VisionKit
+import WebKit
 
 struct ServerListView: View {
     private let settings = ServerSettings.shared
@@ -148,7 +149,7 @@ struct ServerEditSheet: View {
                         Button {
                             show115QR = true
                         } label: {
-                            Label("QR 코드로 로그인 (115 앱 스캔)", systemImage: "qrcode.viewfinder")
+                            Label("115 웹 로그인 (아이디 · SMS · QR)", systemImage: "safari")
                         }
                         if DataScannerViewController.isSupported {
                             Button {
@@ -213,9 +214,9 @@ struct ServerEditSheet: View {
                 }
             }
             .sheet(isPresented: $show115QR) {
-                Cloud115QRLoginSheet { cookie in
+                Cloud115WebLoginSheet { cookie in
                     server.password = cookie
-                    testResult = "QR 로그인 완료! 저장 후 바로 탐색할 수 있습니다."
+                    testResult = "115 로그인 완료! '연결 확인' 또는 '저장'을 눌러주세요."
                 }
             }
             .sheet(isPresented: $showCookieScanner) {
@@ -855,109 +856,102 @@ struct RemoteBrowseView: View {
     }
 }
 
-// MARK: - 115 Cloud QR Login & Browser
+// MARK: - 115 Cloud Web Login & Browser
 
-struct Cloud115QRLoginSheet: View {
+struct Cloud115WebLoginSheet: View {
     let onSuccess: (String) -> Void
     @Environment(\.dismiss) private var dismiss
-
-    @State private var appType = "tv"
-    @State private var session: Cloud115QRSession?
-    @State private var qrImage: UIImage?
-    @State private var statusText = "QR 코드를 불러오는 중..."
-    @State private var errorText: String?
+    @State private var statusText = "115.com에 로그인하면 자동으로 쿠키를 가져옵니다."
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
-                Picker("로그인 세션 종류", selection: $appType) {
-                    Text("TV (기존 앱 안 튕김)").tag("tv")
-                    Text("Web").tag("web")
-                    Text("Mac").tag("mac")
-                    Text("Linux").tag("linux")
-                }
-                .pickerStyle(.segmented)
-
-                if let qrImage {
-                    Image(uiImage: qrImage)
-                        .interpolation(.none)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 220, height: 220)
-                        .padding(12)
-                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
-
-                    ShareLink(
-                        item: Image(uiImage: qrImage),
-                        preview: SharePreview("115 QR 로그인", image: Image(uiImage: qrImage))
-                    ) {
-                        Label("QR 이미지 저장 / 공유 (같은 폰에서 스캔할 때)", systemImage: "square.and.arrow.up")
-                            .font(.subheadline)
-                    }
-                } else {
-                    ProgressView().frame(height: 220)
-                }
-
+            VStack(spacing: 0) {
                 Text(statusText)
-                    .font(.subheadline)
-                    .foregroundStyle(errorText == nil ? Color.secondary : Color.red)
-                    .multilineTextAlignment(.center)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(.secondarySystemBackground))
 
-                Button("QR 새로고침") {
-                    Task { await startSession() }
+                Cloud115LoginWebView { cookie in
+                    onSuccess(cookie)
+                    dismiss()
                 }
-                .buttonStyle(.bordered)
-
-                Spacer()
             }
-            .padding()
-            .navigationTitle("115 QR 로그인")
+            .navigationTitle("115 로그인")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("닫기") { dismiss() }
                 }
-            }
-            .task {
-                await startSession()
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("쿠키 확인") {
+                        Task {
+                            let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+                            let target = cookies.filter { $0.domain.contains("115.com") && ["UID", "CID", "SEID", "KID"].contains($0.name) }
+                            let names = Set(target.map(\.name))
+                            if names.contains("UID") && names.contains("CID") && names.contains("SEID") {
+                                let str = target.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                                onSuccess(str)
+                                dismiss()
+                            } else {
+                                statusText = "아직 로그인 쿠키(UID/CID/SEID)가 없습니다. 로그인 완료 후 다시 눌러주세요."
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+}
 
-    private func startSession() async {
-        errorText = nil
-        statusText = "QR 코드를 생성하는 중..."
-        qrImage = nil
-        do {
-            let s = try await Cloud115Client.shared.fetchQRToken()
-            session = s
-            qrImage = Cloud115Client.generateQRImage(from: s.qrcode)
-            statusText = "115 앱에서 QR 코드를 스캔한 뒤 로그인을 승인해 주세요."
+private struct Cloud115LoginWebView: UIViewRepresentable {
+    let onCookiesFound: (String) -> Void
 
-            while !Task.isCancelled {
-                try await Task.sleep(nanoseconds: 1_500_000_000)
-                let st = try await Cloud115Client.shared.pollQRStatus(session: s)
-                switch st {
-                case 1:
-                    statusText = "스캔됨! 115 앱에서 '로그인 확인'을 눌러주세요."
-                case 2:
-                    statusText = "쿠키를 받아오는 중..."
-                    let cookie = try await Cloud115Client.shared.finishQRLogin(uid: s.uid, app: appType)
-                    onSuccess(cookie)
-                    dismiss()
-                    return
-                case -1, -2:
-                    errorText = "QR 코드가 만료되거나 취소되었습니다. 새로고침을 눌러주세요."
-                    statusText = errorText ?? ""
-                    return
-                default:
-                    break
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onCookiesFound: onCookiesFound)
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .default()
+        let wv = WKWebView(frame: .zero, configuration: cfg)
+        wv.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+        wv.navigationDelegate = context.coordinator
+        if let url = URL(string: "https://115.com/?mode=login") {
+            wv.load(URLRequest(url: url))
+        }
+        return wv
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        let onCookiesFound: (String) -> Void
+        private var delivered = false
+
+        init(onCookiesFound: @escaping (String) -> Void) {
+            self.onCookiesFound = onCookiesFound
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            checkCookies(webView: webView)
+        }
+
+        private func checkCookies(webView: WKWebView) {
+            guard !delivered else { return }
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                guard let self, !self.delivered else { return }
+                let target = cookies.filter { $0.domain.contains("115.com") && ["UID", "CID", "SEID", "KID"].contains($0.name) }
+                let names = Set(target.map(\.name))
+                if names.contains("UID") && names.contains("CID") && names.contains("SEID") {
+                    self.delivered = true
+                    let str = target.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+                    DispatchQueue.main.async {
+                        self.onCookiesFound(str)
+                    }
                 }
-            }
-        } catch {
-            if !Task.isCancelled {
-                errorText = error.localizedDescription
-                statusText = "오류: \(error.localizedDescription)"
             }
         }
     }
