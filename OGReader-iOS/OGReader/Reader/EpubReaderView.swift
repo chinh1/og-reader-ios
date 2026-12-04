@@ -966,13 +966,11 @@ struct EpubReaderView: View {
             start: start,
             anchor: anchorId,
             padTop: {
-                let hide = AppSettings.shared.hideStatusBar
                 let head = AppSettings.shared.showHead
-                let v = prefs.marginV
-                if hide { return (head ? 38 : 14) + v }
-                return (head ? 72 : 52) + (v / 2)
+                let base = head ? 76 : 56
+                return base + prefs.marginV
             }(),
-            padBottom: AppSettings.shared.hideStatusBar ? max(8, prefs.marginV) : max(28, prefs.marginV),
+            padBottom: max(28, 20 + prefs.marginV),
             padLeft: prefs.marginH,
             padRight: prefs.marginH,
             turn: prefs.turnStyle.rawValue,
