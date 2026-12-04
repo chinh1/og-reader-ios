@@ -397,6 +397,11 @@ struct EpubReaderView: View {
                     set: { AppSettings.shared.hideStatusBar = $0; reloadCurrentChapter(start: chapterFraction) }
                 ))
                 .font(.subheadline)
+                Toggle("상단 목차 제목 표시", isOn: Binding(
+                    get: { AppSettings.shared.showHead },
+                    set: { AppSettings.shared.showHead = $0; reloadCurrentChapter(start: chapterFraction) }
+                ))
+                .font(.subheadline)
             } else if aaTab == 1 {
                 HStack {
                     Text("글꼴")

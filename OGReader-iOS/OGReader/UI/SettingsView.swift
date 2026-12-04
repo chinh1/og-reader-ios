@@ -51,9 +51,14 @@ struct SettingsView: View {
                     ForEach(TurnStyle.allCases, id: \.self) { t in Text(t.label).tag(t) }
                 }
 
-                Toggle("상태바 숨기기", isOn: Binding(
+                Toggle("상태바 숨기기 (전체 화면)", isOn: Binding(
                     get: { settings.hideStatusBar },
                     set: { settings.hideStatusBar = $0 }
+                ))
+
+                Toggle("상단 목차 제목 표시", isOn: Binding(
+                    get: { settings.showHead },
+                    set: { settings.showHead = $0 }
                 ))
 
                 Toggle("소리 읽다 닫은 책 다시 열 때 이어 읽기", isOn: Binding(
