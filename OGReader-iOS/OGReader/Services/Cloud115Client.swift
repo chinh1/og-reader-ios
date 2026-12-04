@@ -1,0 +1,242 @@
+import Foundation
+import UIKit
+import CoreImage.CIFilterBuiltins
+
+struct Cloud115Item: Identifiable, Hashable {
+    var id: String
+    var name: String
+    var isFolder: Bool
+    var size: Int64
+    var pickcode: String
+    var cid: String
+}
+
+struct Cloud115QRSession {
+    var uid: String
+    var time: Int64
+    var sign: String
+    var qrcode: String
+}
+
+enum Cloud115Error: LocalizedError {
+    case invalidCookie
+    case apiError(String)
+    case missingDownloadURL
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidCookie: return "115 쿠키가 없거나 만료되었습니다."
+        case .apiError(let msg): return msg
+        case .missingDownloadURL: return "다운로드 주소를 가져오지 못했습니다."
+        }
+    }
+}
+
+final class Cloud115Client {
+    static let shared = Cloud115Client()
+
+    private let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+    private init() {}
+
+    // MARK: - QR Code Login
+
+    func fetchQRToken() async throws -> Cloud115QRSession {
+        let url = URL(string: "https://qrcodeapi.115.com/api/1.0/web/1.0/token/")!
+        var req = URLRequest(url: url)
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        let (data, _) = try await URLSession.shared.data(for: req)
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let d = obj?["data"] as? [String: Any],
+              let uid = d["uid"] as? String,
+              let sign = d["sign"] as? String,
+              let qrcode = d["qrcode"] as? String else {
+            throw Cloud115Error.apiError("QR 토큰을 받지 못했습니다.")
+        }
+        let timeVal = (d["time"] as? NSNumber)?.int64Value ?? Int64(Date().timeIntervalSince1970)
+        return Cloud115QRSession(uid: uid, time: timeVal, sign: sign, qrcode: qrcode)
+    }
+
+    /// 0 = 대기중, 1 = 스캔됨(확인 대기), 2 = 로그인 승인됨, -1/-2 = 만료/취소
+    func pollQRStatus(session: Cloud115QRSession) async throws -> Int {
+        var comps = URLComponents(string: "https://qrcodeapi.115.com/get/status/")!
+        comps.queryItems = [
+            URLQueryItem(name: "uid", value: session.uid),
+            URLQueryItem(name: "time", value: "\(session.time)"),
+            URLQueryItem(name: "sign", value: session.sign)
+        ]
+        var req = URLRequest(url: comps.url!)
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        let (data, _) = try await URLSession.shared.data(for: req)
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let d = obj?["data"] as? [String: Any], let status = (d["status"] as? NSNumber)?.intValue {
+            return status
+        }
+        if let code = (obj?["code"] as? NSNumber)?.intValue, code != 0 {
+            return -1
+        }
+        return 0
+    }
+
+    func finishQRLogin(uid: String, app: String = "tv") async throws -> String {
+        let url = URL(string: "https://passportapi.115.com/app/1.0/\(app)/1.0/login/qrcode")!
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        var body = URLComponents()
+        body.queryItems = [
+            URLQueryItem(name: "account", value: uid),
+            URLQueryItem(name: "app", value: app)
+        ]
+        req.httpBody = body.query?.data(using: .utf8)
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+
+        var pairs: [String] = []
+        if let d = obj?["data"] as? [String: Any],
+           let cookieDict = d["cookie"] as? [String: Any] {
+            for k in ["UID", "CID", "SEID", "KID"] {
+                if let v = cookieDict[k] as? String, !v.isEmpty {
+                    pairs.append("\(k)=\(v)")
+                }
+            }
+        }
+        if pairs.isEmpty, let http = resp as? HTTPURLResponse,
+           let allHeaders = http.allHeaderFields as? [String: String],
+           let urlResp = http.url {
+            let cookies = HTTPCookie.cookies(withResponseHeaderFields: allHeaders, for: urlResp)
+            for c in cookies where ["UID", "CID", "SEID", "KID"].contains(c.name) {
+                pairs.append("\(c.name)=\(c.value)")
+            }
+        }
+        guard !pairs.isEmpty else {
+            let msg = (obj?["message"] as? String) ?? (obj?["error"] as? String) ?? "쿠키를 받지 못했습니다."
+            throw Cloud115Error.apiError(msg)
+        }
+        return pairs.joined(separator: "; ")
+    }
+
+    static func generateQRImage(from text: String) -> UIImage? {
+        let context = CIContext()
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+
+    // MARK: - Files & Search
+
+    private func authedRequest(url: URL, cookie: String) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.setValue(cookie.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "Cookie")
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://115.com/", forHTTPHeaderField: "Referer")
+        return req
+    }
+
+    func listFiles(cid: String = "0", cookie: String, offset: Int = 0, limit: Int = 200) async throws -> [Cloud115Item] {
+        let cleanCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCookie.isEmpty else { throw Cloud115Error.invalidCookie }
+
+        var comps = URLComponents(string: "https://webapi.115.com/files")!
+        comps.queryItems = [
+            URLQueryItem(name: "aid", value: "1"),
+            URLQueryItem(name: "cid", value: cid),
+            URLQueryItem(name: "o", value: "user_ptime"),
+            URLQueryItem(name: "asc", value: "0"),
+            URLQueryItem(name: "offset", value: "\(offset)"),
+            URLQueryItem(name: "show_dir", value: "1"),
+            URLQueryItem(name: "limit", value: "\(limit)"),
+            URLQueryItem(name: "natsort", value: "1"),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        let req = authedRequest(url: comps.url!, cookie: cleanCookie)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try parseFileList(data: data)
+    }
+
+    func searchFiles(query: String, cid: String = "0", cookie: String) async throws -> [Cloud115Item] {
+        let cleanCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCookie.isEmpty else { throw Cloud115Error.invalidCookie }
+
+        var comps = URLComponents(string: "https://webapi.115.com/files/search")!
+        comps.queryItems = [
+            URLQueryItem(name: "search_value", value: query),
+            URLQueryItem(name: "cid", value: cid),
+            URLQueryItem(name: "offset", value: "0"),
+            URLQueryItem(name: "limit", value: "150"),
+            URLQueryItem(name: "format", value: "json")
+        ]
+        let req = authedRequest(url: comps.url!, cookie: cleanCookie)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try parseFileList(data: data)
+    }
+
+    private func parseFileList(data: Data) throws -> [Cloud115Item] {
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let state = obj?["state"] as? Bool, !state {
+            let err = (obj?["error"] as? String) ?? (obj?["message"] as? String) ?? "115 API 오류 (쿠키 만료 여부 확인)"
+            throw Cloud115Error.apiError(err)
+        }
+        guard let arr = obj?["data"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { row in
+            let fid = (row["fid"] as? String) ?? (row["fid"] as? NSNumber)?.stringValue ?? ""
+            let cid = (row["cid"] as? String) ?? (row["cid"] as? NSNumber)?.stringValue ?? ""
+            let isFolder = fid.isEmpty
+            let name = (row["n"] as? String) ?? (row["ns"] as? String) ?? ""
+            guard !name.isEmpty else { return nil }
+            let size = (row["s"] as? NSNumber)?.int64Value ?? Int64((row["s"] as? String) ?? "") ?? 0
+            let pc = (row["pc"] as? String) ?? ""
+            let itemId = isFolder ? "dir_\(cid)" : "file_\(fid)_\(pc)"
+            return Cloud115Item(id: itemId, name: name, isFolder: isFolder, size: size, pickcode: pc, cid: cid)
+        }
+    }
+
+    // MARK: - Download
+
+    func fetchDownloadURL(pickcode: String, cookie: String) async throws -> URL {
+        let ms = Int64(Date().timeIntervalSince1970 * 1000)
+        var comps = URLComponents(string: "https://webapi.115.com/files/download")!
+        comps.queryItems = [
+            URLQueryItem(name: "pickcode", value: pickcode),
+            URLQueryItem(name: "_", value: "\(ms)")
+        ]
+        let req = authedRequest(url: comps.url!, cookie: cookie)
+        let (data, _) = try await URLSession.shared.data(for: req)
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let state = obj?["state"] as? Bool, !state {
+            let msg = (obj?["message"] as? String) ?? (obj?["error"] as? String) ?? "다운로드 URL 오류"
+            throw Cloud115Error.apiError(msg)
+        }
+        guard let str = obj?["file_url"] as? String, let url = URL(string: str) else {
+            throw Cloud115Error.missingDownloadURL
+        }
+        return url
+    }
+
+    func downloadAndImport(item: Cloud115Item, cookie: String) async throws -> String {
+        let fileURL = try await fetchDownloadURL(pickcode: item.pickcode, cookie: cookie)
+        let req = authedRequest(url: fileURL, cookie: cookie)
+        let (tmpLocal, resp) = try await URLSession.shared.download(for: req)
+        if let http = resp as? HTTPURLResponse, http.statusCode >= 400 {
+            throw Cloud115Error.apiError("HTTP \(http.statusCode)")
+        }
+        let targetTmp = FileManager.default.temporaryDirectory.appendingPathComponent(item.name)
+        try? FileManager.default.removeItem(at: targetTmp)
+        try FileManager.default.moveItem(at: tmpLocal, to: targetTmp)
+        defer { try? FileManager.default.removeItem(at: targetTmp) }
+
+        let ext = targetTmp.pathExtension.lowercased()
+        if ["ttf", "otf", "woff", "woff2"].contains(ext) {
+            let opt = try FontManager.shared.importFont(from: targetTmp)
+            return "글꼴 추가됨: \(opt.label)"
+        }
+        let book = try BookStore.shared.importBook(from: targetTmp, pinned: true)
+        return "서재에 추가됨: \(book.title)"
+    }
+}

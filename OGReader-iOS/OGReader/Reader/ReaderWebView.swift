@@ -202,6 +202,17 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         dragWidth = width > 0 ? width : max(1, wv.bounds.width)
         dragStartX = nil
 
+        if turnStyle == .curl {
+            if let snap = wv.snapshotView(afterScreenUpdates: false) {
+                snap.frame = wv.bounds
+                snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                wv.addSubview(snap)
+                dragSheet = snap
+            }
+            wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
+            return
+        }
+
         if let overlay = makeCoverOverlay(for: wv) {
             dragSheet = overlay.sheet
             dragDim = overlay.dim
@@ -210,6 +221,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     }
 
     private func updateInteractiveTurn(x: CGFloat) {
+        if turnStyle == .curl { return }
         guard let sheet = dragSheet, let dim = dragDim, dragWidth > 0 else { return }
         if dragStartX == nil { dragStartX = x }
         let dx = x - (dragStartX ?? x)
@@ -225,7 +237,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     }
 
     private func endInteractiveTurn(dx: CGFloat, vx: CGFloat) {
-        guard let wv = webView, let sheet = dragSheet, let dim = dragDim else {
+        guard let wv = webView, let sheet = dragSheet else {
             cleanupDragViews()
             return
         }
@@ -241,21 +253,20 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         if turnStyle == .curl {
             if commit {
                 let opt: UIView.AnimationOptions = dir > 0 ? .transitionCurlUp : .transitionCurlDown
-                dim.removeFromSuperview()
-                UIView.transition(with: wv, duration: 0.38, options: [opt, .allowUserInteraction]) {
+                UIView.transition(with: wv, duration: 0.40, options: [opt, .allowUserInteraction]) {
                     sheet.removeFromSuperview()
                 } completion: { _ in
                     self.cleanupDragViews()
                 }
             } else {
                 wv.evaluateJavaScript("window.Reader && window.Reader.revertTurn(\(dir));", completionHandler: nil)
-                UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut], animations: {
-                    sheet.transform = .identity
-                    dim.alpha = 1
-                }, completion: { _ in
-                    self.cleanupDragViews()
-                })
+                cleanupDragViews()
             }
+            return
+        }
+
+        guard let dim = dragDim else {
+            cleanupDragViews()
             return
         }
 

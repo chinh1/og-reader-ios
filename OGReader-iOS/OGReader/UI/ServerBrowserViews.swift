@@ -56,7 +56,9 @@ struct ServerListView: View {
 
     @ViewBuilder
     private func destination(for srv: Server) -> some View {
-        if srv.isRemote {
+        if srv.is115 {
+            Cloud115BrowseView(server: srv, cid: "0", title: srv.name)
+        } else if srv.isRemote {
             RemoteBrowseView(server: srv)
         } else if srv.isAudiobook {
             AudiobookCatalogScreen(server: srv)
@@ -68,6 +70,7 @@ struct ServerListView: View {
     }
 
     private func iconName(for s: Server) -> String {
+        if s.is115 { return "cloud.fill" }
         if s.isRemote { return "folder.badge.gearshape" }
         if s.isAudiobook { return "headphones" }
         if s.isKavita { return "books.vertical.fill" }
@@ -75,6 +78,7 @@ struct ServerListView: View {
     }
 
     private func kindLabel(for s: Server) -> String {
+        if s.is115 { return "115 클라우드" }
         if s.isRemote { return s.proto.uppercased() }
         if s.isAudiobook { return "북오아시스 오디오북" }
         if s.isKavita { return "Kavita" }
@@ -91,12 +95,13 @@ struct ServerEditSheet: View {
     @State private var kind: String
     @State private var testing = false
     @State private var testResult: String?
+    @State private var show115QR = false
 
     init(server: Server, isNew: Bool, onSave: @escaping (Server) -> Void) {
         self._server = State(initialValue: server)
         self.isNew = isNew
         self.onSave = onSave
-        if server.isRemote {
+        if server.is115 || server.isRemote {
             _kind = State(initialValue: server.proto)
         } else {
             _kind = State(initialValue: server.metaDb)
@@ -112,6 +117,7 @@ struct ServerEditSheet: View {
                         Text("성인 OPDS").tag("adult")
                         Text("Kavita").tag("kavita")
                         Text("북오아시스 오디오북").tag("audiobook")
+                        Text("115 클라우드").tag("115")
                         Text("WebDAV").tag("webdav")
                         Text("SMB (Windows/NAS 공유)").tag("smb")
                         Text("SFTP (SSH)").tag("sftp")
@@ -119,7 +125,12 @@ struct ServerEditSheet: View {
                         Text("FTP").tag("ftp")
                     }
                     .onChange(of: kind) { _, val in
-                        if ["webdav", "smb", "sftp", "ftp", "ftps"].contains(val) {
+                        if val == "115" {
+                            server.proto = "115"
+                            server.metaDb = "general"
+                            if server.url.isEmpty { server.url = "https://115.com" }
+                            if server.name.isEmpty { server.name = "115 클라우드" }
+                        } else if ["webdav", "smb", "sftp", "ftp", "ftps"].contains(val) {
                             server.proto = val
                             server.metaDb = "general"
                         } else {
@@ -131,17 +142,28 @@ struct ServerEditSheet: View {
 
                 Section("접속 정보") {
                     TextField("표시 이름 (예: 내 서재)", text: $server.name)
-                    TextField(urlPlaceholder, text: $server.url)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-
-                    if kind != "kavita" {
-                        TextField("아이디", text: $server.username)
+                    if kind == "115" {
+                        Button {
+                            show115QR = true
+                        } label: {
+                            Label("QR 코드로 로그인 (115 앱 스캔)", systemImage: "qrcode.viewfinder")
+                        }
+                        SecureField("쿠키 (UID=...; CID=...; SEID=...)", text: $server.password)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                    } else {
+                        TextField(urlPlaceholder, text: $server.url)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+
+                        if kind != "kavita" {
+                            TextField("아이디", text: $server.username)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                        }
+                        SecureField(kind == "kavita" ? "Auth Key (API 키)" : "비밀번호", text: $server.password)
                     }
-                    SecureField(kind == "kavita" ? "Auth Key (API 키)" : "비밀번호", text: $server.password)
                 }
 
                 if kind == "general" || kind == "adult" {
@@ -181,6 +203,12 @@ struct ServerEditSheet: View {
                     .disabled(!server.isComplete)
                 }
             }
+            .sheet(isPresented: $show115QR) {
+                Cloud115QRLoginSheet { cookie in
+                    server.password = cookie
+                    testResult = "QR 로그인 완료! 저장 후 바로 탐색할 수 있습니다."
+                }
+            }
         }
     }
 
@@ -199,7 +227,10 @@ struct ServerEditSheet: View {
         testing = true; testResult = nil
         defer { testing = false }
         do {
-            if server.isRemote {
+            if server.is115 {
+                let items = try await Cloud115Client.shared.listFiles(cid: "0", cookie: server.password, limit: 10)
+                testResult = "115 연결 성공 (루트 항목 \(items.count)개)"
+            } else if server.isRemote {
                 let fs = try RemoteFactory.open(server: server)
                 let items = try await fs.list(path: fs.root)
                 await fs.close()
@@ -626,6 +657,287 @@ struct MetaCatalogView: View {
     }
 }
 
+// MARK: - 115 Cloud QR Login & Browser
+
+struct Cloud115QRLoginSheet: View {
+    let onSuccess: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var appType = "tv"
+    @State private var session: Cloud115QRSession?
+    @State private var qrImage: UIImage?
+    @State private var statusText = "QR 코드를 불러오는 중..."
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                Picker("로그인 세션 종류", selection: $appType) {
+                    Text("TV (기존 앱 안 튕김)").tag("tv")
+                    Text("Web").tag("web")
+                    Text("Mac").tag("mac")
+                    Text("Linux").tag("linux")
+                }
+                .pickerStyle(.segmented)
+
+                if let qrImage {
+                    Image(uiImage: qrImage)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 220, height: 220)
+                        .padding(12)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+
+                    ShareLink(
+                        item: Image(uiImage: qrImage),
+                        preview: SharePreview("115 QR 로그인", image: Image(uiImage: qrImage))
+                    ) {
+                        Label("QR 이미지 저장 / 공유 (같은 폰에서 스캔할 때)", systemImage: "square.and.arrow.up")
+                            .font(.subheadline)
+                    }
+                } else {
+                    ProgressView().frame(height: 220)
+                }
+
+                Text(statusText)
+                    .font(.subheadline)
+                    .foregroundStyle(errorText == nil ? Color.secondary : Color.red)
+                    .multilineTextAlignment(.center)
+
+                Button("QR 새로고침") {
+                    Task { await startSession() }
+                }
+                .buttonStyle(.bordered)
+
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("115 QR 로그인")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("닫기") { dismiss() }
+                }
+            }
+            .task {
+                await startSession()
+            }
+        }
+    }
+
+    private func startSession() async {
+        errorText = nil
+        statusText = "QR 코드를 생성하는 중..."
+        qrImage = nil
+        do {
+            let s = try await Cloud115Client.shared.fetchQRToken()
+            session = s
+            qrImage = Cloud115Client.generateQRImage(from: s.qrcode)
+            statusText = "115 앱에서 QR 코드를 스캔한 뒤 로그인을 승인해 주세요."
+
+            while !Task.isCancelled {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                let st = try await Cloud115Client.shared.pollQRStatus(session: s)
+                switch st {
+                case 1:
+                    statusText = "스캔됨! 115 앱에서 '로그인 확인'을 눌러주세요."
+                case 2:
+                    statusText = "쿠키를 받아오는 중..."
+                    let cookie = try await Cloud115Client.shared.finishQRLogin(uid: s.uid, app: appType)
+                    onSuccess(cookie)
+                    dismiss()
+                    return
+                case -1, -2:
+                    errorText = "QR 코드가 만료되거나 취소되었습니다. 새로고침을 눌러주세요."
+                    statusText = errorText ?? ""
+                    return
+                default:
+                    break
+                }
+            }
+        } catch {
+            if !Task.isCancelled {
+                errorText = error.localizedDescription
+                statusText = "오류: \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
+struct Cloud115BrowseView: View {
+    let server: Server
+    let cid: String
+    let title: String
+
+    @State private var items: [Cloud115Item] = []
+    @State private var loading = false
+    @State private var error: String?
+    @State private var query = ""
+    @State private var selectMode = false
+    @State private var selectedIds: Set<String> = []
+    @State private var statusBanner: String?
+    @State private var downloadingIds: Set<String> = []
+
+    var body: some View {
+        List {
+            if let error {
+                Text(error).foregroundStyle(.red)
+            }
+            if items.isEmpty && !loading && error == nil {
+                ContentUnavailableView("파일이 없습니다", systemImage: "cloud")
+            }
+            ForEach(items) { item in
+                if item.isFolder {
+                    NavigationLink {
+                        Cloud115BrowseView(server: server, cid: item.cid, title: item.name)
+                    } label: {
+                        Label(item.name, systemImage: "folder.fill")
+                            .foregroundStyle(.primary)
+                    }
+                } else {
+                    Button {
+                        if selectMode {
+                            if selectedIds.contains(item.id) { selectedIds.remove(item.id) }
+                            else { selectedIds.insert(item.id) }
+                        } else {
+                            Task { await downloadOne(item) }
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            if selectMode {
+                                Image(systemName: selectedIds.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selectedIds.contains(item.id) ? Color.accentColor : Color.secondary)
+                            } else {
+                                Image(systemName: iconFor(item.name))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name).lineLimit(2).foregroundStyle(.primary)
+                                if item.size > 0 {
+                                    Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if downloadingIds.contains(item.id) {
+                                ProgressView()
+                            } else if !selectMode {
+                                Image(systemName: "arrow.down.circle")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(downloadingIds.contains(item.id))
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(AppSettings.shared.themeMode.readerTheme?.bgColor ?? Color(.systemGroupedBackground))
+        .navigationTitle(title)
+        .searchable(text: $query, prompt: "115 파일 검색")
+        .onSubmit(of: .search) {
+            Task { await runSearch() }
+        }
+        .onChange(of: query) { _, val in
+            if val.isEmpty { Task { await load() } }
+        }
+        .overlay { if loading && items.isEmpty { ProgressView() } }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if selectMode && !selectedIds.isEmpty {
+                    Button("받기 (\(selectedIds.count))") {
+                        Task { await downloadSelected() }
+                    }
+                }
+                Button(selectMode ? "완료" : "선택") {
+                    selectMode.toggle()
+                    if !selectMode { selectedIds.removeAll() }
+                }
+            }
+        }
+        .alert("115 클라우드", isPresented: Binding(get: { statusBanner != nil }, set: { if !$0 { statusBanner = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(statusBanner ?? "")
+        }
+        .task {
+            if items.isEmpty { await load() }
+        }
+        .refreshable {
+            await load()
+        }
+    }
+
+    private func iconFor(_ name: String) -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "epub", "txt": return "book"
+        case "pdf": return "doc.richtext"
+        case "cbz", "cbr", "zip": return "photo.on.rectangle"
+        case "mp3", "m4b", "m4a", "flac": return "headphones"
+        case "ttf", "otf", "woff", "woff2": return "textformat"
+        default: return "doc"
+        }
+    }
+
+    private func load() async {
+        loading = true; error = nil
+        defer { loading = false }
+        do {
+            let list = try await Cloud115Client.shared.listFiles(cid: cid, cookie: server.password)
+            items = list.sorted { a, b in
+                if a.isFolder != b.isFolder { return a.isFolder }
+                return ShelfSearch.naturalCompare(a.name, b.name) == .orderedAscending
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runSearch() async {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { await load(); return }
+        loading = true; error = nil
+        defer { loading = false }
+        do {
+            items = try await Cloud115Client.shared.searchFiles(query: q, cid: cid, cookie: server.password)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func downloadOne(_ item: Cloud115Item) async {
+        downloadingIds.insert(item.id)
+        defer { downloadingIds.remove(item.id) }
+        do {
+            statusBanner = try await Cloud115Client.shared.downloadAndImport(item: item, cookie: server.password)
+        } catch {
+            statusBanner = "실패: \(error.localizedDescription)"
+        }
+    }
+
+    private func downloadSelected() async {
+        let targets = items.filter { selectedIds.contains($0.id) && !$0.isFolder }
+        var ok = 0
+        var fail = 0
+        for item in targets {
+            downloadingIds.insert(item.id)
+            do {
+                _ = try await Cloud115Client.shared.downloadAndImport(item: item, cookie: server.password)
+                ok += 1
+            } catch {
+                fail += 1
+            }
+            downloadingIds.remove(item.id)
+        }
+        selectMode = false
+        selectedIds.removeAll()
+        statusBanner = fail == 0 ? "\(ok)개 가져오기 완료" : "\(ok)개 완료, \(fail)개 실패"
+    }
+}
+
 struct MetaSeriesDetailView: View {
     let server: Server
     let series: MetaSeries
@@ -806,5 +1118,286 @@ struct RemoteBrowseView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+// MARK: - 115 Cloud QR Login & Browser
+
+struct Cloud115QRLoginSheet: View {
+    let onSuccess: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var appType = "tv"
+    @State private var session: Cloud115QRSession?
+    @State private var qrImage: UIImage?
+    @State private var statusText = "QR 코드를 불러오는 중..."
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                Picker("로그인 세션 종류", selection: $appType) {
+                    Text("TV (기존 앱 안 튕김)").tag("tv")
+                    Text("Web").tag("web")
+                    Text("Mac").tag("mac")
+                    Text("Linux").tag("linux")
+                }
+                .pickerStyle(.segmented)
+
+                if let qrImage {
+                    Image(uiImage: qrImage)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 220, height: 220)
+                        .padding(12)
+                        .background(Color.white, in: RoundedRectangle(cornerRadius: 14))
+
+                    ShareLink(
+                        item: Image(uiImage: qrImage),
+                        preview: SharePreview("115 QR 로그인", image: Image(uiImage: qrImage))
+                    ) {
+                        Label("QR 이미지 저장 / 공유 (같은 폰에서 스캔할 때)", systemImage: "square.and.arrow.up")
+                            .font(.subheadline)
+                    }
+                } else {
+                    ProgressView().frame(height: 220)
+                }
+
+                Text(statusText)
+                    .font(.subheadline)
+                    .foregroundStyle(errorText == nil ? Color.secondary : Color.red)
+                    .multilineTextAlignment(.center)
+
+                Button("QR 새로고침") {
+                    Task { await startSession() }
+                }
+                .buttonStyle(.bordered)
+
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("115 QR 로그인")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("닫기") { dismiss() }
+                }
+            }
+            .task {
+                await startSession()
+            }
+        }
+    }
+
+    private func startSession() async {
+        errorText = nil
+        statusText = "QR 코드를 생성하는 중..."
+        qrImage = nil
+        do {
+            let s = try await Cloud115Client.shared.fetchQRToken()
+            session = s
+            qrImage = Cloud115Client.generateQRImage(from: s.qrcode)
+            statusText = "115 앱에서 QR 코드를 스캔한 뒤 로그인을 승인해 주세요."
+
+            while !Task.isCancelled {
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                let st = try await Cloud115Client.shared.pollQRStatus(session: s)
+                switch st {
+                case 1:
+                    statusText = "스캔됨! 115 앱에서 '로그인 확인'을 눌러주세요."
+                case 2:
+                    statusText = "쿠키를 받아오는 중..."
+                    let cookie = try await Cloud115Client.shared.finishQRLogin(uid: s.uid, app: appType)
+                    onSuccess(cookie)
+                    dismiss()
+                    return
+                case -1, -2:
+                    errorText = "QR 코드가 만료되거나 취소되었습니다. 새로고침을 눌러주세요."
+                    statusText = errorText ?? ""
+                    return
+                default:
+                    break
+                }
+            }
+        } catch {
+            if !Task.isCancelled {
+                errorText = error.localizedDescription
+                statusText = "오류: \(error.localizedDescription)"
+            }
+        }
+    }
+}
+
+struct Cloud115BrowseView: View {
+    let server: Server
+    let cid: String
+    let title: String
+
+    @State private var items: [Cloud115Item] = []
+    @State private var loading = false
+    @State private var error: String?
+    @State private var query = ""
+    @State private var selectMode = false
+    @State private var selectedIds: Set<String> = []
+    @State private var statusBanner: String?
+    @State private var downloadingIds: Set<String> = []
+
+    var body: some View {
+        List {
+            if let error {
+                Text(error).foregroundStyle(.red)
+            }
+            if items.isEmpty && !loading && error == nil {
+                ContentUnavailableView("파일이 없습니다", systemImage: "cloud")
+            }
+            ForEach(items) { item in
+                if item.isFolder {
+                    NavigationLink {
+                        Cloud115BrowseView(server: server, cid: item.cid, title: item.name)
+                    } label: {
+                        Label(item.name, systemImage: "folder.fill")
+                            .foregroundStyle(.primary)
+                    }
+                } else {
+                    Button {
+                        if selectMode {
+                            if selectedIds.contains(item.id) { selectedIds.remove(item.id) }
+                            else { selectedIds.insert(item.id) }
+                        } else {
+                            Task { await downloadOne(item) }
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            if selectMode {
+                                Image(systemName: selectedIds.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(selectedIds.contains(item.id) ? Color.accentColor : Color.secondary)
+                            } else {
+                                Image(systemName: iconFor(item.name))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name).lineLimit(2).foregroundStyle(.primary)
+                                if item.size > 0 {
+                                    Text(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if downloadingIds.contains(item.id) {
+                                ProgressView()
+                            } else if !selectMode {
+                                Image(systemName: "arrow.down.circle")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(downloadingIds.contains(item.id))
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(AppSettings.shared.themeMode.readerTheme?.bgColor ?? Color(.systemGroupedBackground))
+        .navigationTitle(title)
+        .searchable(text: $query, prompt: "115 파일 검색")
+        .onSubmit(of: .search) {
+            Task { await runSearch() }
+        }
+        .onChange(of: query) { _, val in
+            if val.isEmpty { Task { await load() } }
+        }
+        .overlay { if loading && items.isEmpty { ProgressView() } }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if selectMode && !selectedIds.isEmpty {
+                    Button("받기 (\(selectedIds.count))") {
+                        Task { await downloadSelected() }
+                    }
+                }
+                Button(selectMode ? "완료" : "선택") {
+                    selectMode.toggle()
+                    if !selectMode { selectedIds.removeAll() }
+                }
+            }
+        }
+        .alert("115 클라우드", isPresented: Binding(get: { statusBanner != nil }, set: { if !$0 { statusBanner = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(statusBanner ?? "")
+        }
+        .task {
+            if items.isEmpty { await load() }
+        }
+        .refreshable {
+            await load()
+        }
+    }
+
+    private func iconFor(_ name: String) -> String {
+        let ext = (name as NSString).pathExtension.lowercased()
+        switch ext {
+        case "epub", "txt": return "book"
+        case "pdf": return "doc.richtext"
+        case "cbz", "cbr", "zip": return "photo.on.rectangle"
+        case "mp3", "m4b", "m4a", "flac": return "headphones"
+        case "ttf", "otf", "woff", "woff2": return "textformat"
+        default: return "doc"
+        }
+    }
+
+    private func load() async {
+        loading = true; error = nil
+        defer { loading = false }
+        do {
+            let list = try await Cloud115Client.shared.listFiles(cid: cid, cookie: server.password)
+            items = list.sorted { a, b in
+                if a.isFolder != b.isFolder { return a.isFolder }
+                return ShelfSearch.naturalCompare(a.name, b.name) == .orderedAscending
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func runSearch() async {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { await load(); return }
+        loading = true; error = nil
+        defer { loading = false }
+        do {
+            items = try await Cloud115Client.shared.searchFiles(query: q, cid: cid, cookie: server.password)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func downloadOne(_ item: Cloud115Item) async {
+        downloadingIds.insert(item.id)
+        defer { downloadingIds.remove(item.id) }
+        do {
+            statusBanner = try await Cloud115Client.shared.downloadAndImport(item: item, cookie: server.password)
+        } catch {
+            statusBanner = "실패: \(error.localizedDescription)"
+        }
+    }
+
+    private func downloadSelected() async {
+        let targets = items.filter { selectedIds.contains($0.id) && !$0.isFolder }
+        var ok = 0
+        var fail = 0
+        for item in targets {
+            downloadingIds.insert(item.id)
+            do {
+                _ = try await Cloud115Client.shared.downloadAndImport(item: item, cookie: server.password)
+                ok += 1
+            } catch {
+                fail += 1
+            }
+            downloadingIds.remove(item.id)
+        }
+        selectMode = false
+        selectedIds.removeAll()
+        statusBanner = fail == 0 ? "\(ok)개 가져오기 완료" : "\(ok)개 완료, \(fail)개 실패"
     }
 }

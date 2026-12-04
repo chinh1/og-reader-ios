@@ -145,12 +145,16 @@ struct Server: Identifiable, Codable, Hashable {
     var metaDb: String = "general" // "general" | "adult" | "audiobook" | "kavita"
     var proto: String = "" // "" = OPDS/HTTP, else "webdav" | "sftp" | "smb" | "ftp" | "ftps"
 
-    var isRemote: Bool { !proto.isEmpty }
-    var isKavita: Bool { metaDb == "kavita" && !isRemote }
+    var is115: Bool { proto == "115" }
+    var isRemote: Bool { !proto.isEmpty && !is115 }
+    var isKavita: Bool { metaDb == "kavita" && !isRemote && !is115 }
     var isAudiobook: Bool { metaDb == "audiobook" }
     var hasMeta: Bool { isKavita || !metaUrl.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var isComplete: Bool {
+        if is115 {
+            return !password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
         if isKavita {
             return !url.trimmingCharacters(in: .whitespaces).isEmpty && !password.trimmingCharacters(in: .whitespaces).isEmpty
         }
