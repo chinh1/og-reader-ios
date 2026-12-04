@@ -343,9 +343,11 @@ final class FontManager {
     static let shared = FontManager()
 
     let builtIn: [FontOption] = [
-        FontOption(id: "serif", label: "바탕체 (Serif)", cssFamily: "'Apple SD Gothic Neo', 'NanumMyeongjo', 'AppleMyungjo', Georgia, serif", fileURL: nil),
-        FontOption(id: "sans", label: "고딕체 (Sans)", cssFamily: "-apple-system, 'Apple SD Gothic Neo', 'Pretendard', sans-serif", fileURL: nil),
-        FontOption(id: "mono", label: "고정폭 (Mono)", cssFamily: "ui-monospace, Menlo, monospace", fileURL: nil)
+        FontOption(id: "serif", label: "애플명조 (바탕체)", cssFamily: "'AppleMyungjo', 'NanumMyeongjo', Georgia, serif", fileURL: nil),
+        FontOption(id: "sans", label: "Apple SD Gothic Neo", cssFamily: "'Apple SD Gothic Neo', -apple-system, sans-serif", fileURL: nil),
+        FontOption(id: "system", label: "시스템 기본 (고딕)", cssFamily: "-apple-system, BlinkMacSystemFont, sans-serif", fileURL: nil),
+        FontOption(id: "georgia", label: "Georgia (세리프)", cssFamily: "Georgia, 'AppleMyungjo', serif", fileURL: nil),
+        FontOption(id: "mono", label: "고정폭 (Menlo)", cssFamily: "Menlo, ui-monospace, monospace", fileURL: nil)
     ]
 
     private(set) var customFonts: [FontOption] = []

@@ -1,6 +1,7 @@
 import PDFKit
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct EpubReaderView: View {
     let bookId: String
@@ -30,6 +31,7 @@ struct EpubReaderView: View {
     @State private var activeSheet: ReaderSheet?
     @State private var showAaPanel = false
     @State private var aaTab = 0
+    @State private var showFontImporter = false
 
     @State private var lookupText: String?
     @State private var editingHighlight: HighlightEntity?
@@ -197,6 +199,20 @@ struct EpubReaderView: View {
         )) { box in
             FullImageViewer(urlString: box.url)
         }
+        .fileImporter(
+            isPresented: $showFontImporter,
+            allowedContentTypes: [UTType(filenameExtension: "ttf") ?? .data, UTType(filenameExtension: "otf") ?? .data],
+            allowsMultipleSelection: true
+        ) { res in
+            if case .success(let urls) = res {
+                for u in urls {
+                    if let opt = try? FontManager.shared.importFont(from: u) {
+                        prefs.fontId = opt.id
+                    }
+                }
+                reloadCurrentChapter(start: chapterFraction)
+            }
+        }
     }
 
     // MARK: - Top & Bottom Bars
@@ -359,13 +375,22 @@ struct EpubReaderView: View {
                         ForEach(ReaderTheme.allCases) { t in
                             Button {
                                 prefs.theme = t
-                                let res = t.resolved(appDark: colorScheme == .dark)
+                                let res = (t == .auto ? (AppSettings.shared.themeMode.readerTheme ?? t.resolved(appDark: colorScheme == .dark)) : t)
                                 bridge.eval("window.Reader && window.Reader.setTheme(\(res.jsThemeObject), \(res.dark));")
                             } label: {
                                 VStack(spacing: 4) {
                                     Circle()
                                         .fill(t.bgColor)
                                         .frame(width: 34, height: 34)
+                                        .overlay(
+                                            Group {
+                                                if prefs.theme == t {
+                                                    Image(systemName: "checkmark")
+                                                        .font(.caption.bold())
+                                                        .foregroundStyle(t.fgColor)
+                                                }
+                                            }
+                                        )
                                         .overlay(Circle().stroke(prefs.theme == t ? resolvedTheme.accentColor : Color.gray.opacity(0.35), lineWidth: prefs.theme == t ? 2.5 : 1))
                                     Text(t.label)
                                         .font(.caption2)
@@ -396,6 +421,11 @@ struct EpubReaderView: View {
                         ForEach(FontManager.shared.all) { f in
                             Text(f.label).tag(f.id)
                         }
+                    }
+                    Button {
+                        showFontImporter = true
+                    } label: {
+                        Image(systemName: "plus.circle")
                     }
                 }
                 HStack {

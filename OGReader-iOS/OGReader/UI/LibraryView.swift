@@ -31,7 +31,10 @@ struct LibraryView: View {
     @State private var errorMsg: String?
 
     private var shelfBg: Color {
-        Color(uiColor: UIColor { tc in
+        if let t = settings.themeMode.readerTheme {
+            return t.bgColor
+        }
+        return Color(uiColor: UIColor { tc in
             tc.userInterfaceStyle == .dark
                 ? .systemBackground
                 : UIColor(red: 0.980, green: 0.973, blue: 0.957, alpha: 1) // #FAF8F4
@@ -39,7 +42,10 @@ struct LibraryView: View {
     }
 
     private var chipBg: Color {
-        Color(uiColor: UIColor { tc in
+        if let t = settings.themeMode.readerTheme {
+            return t.dark ? Color.white.opacity(0.12) : Color.black.opacity(0.06)
+        }
+        return Color(uiColor: UIColor { tc in
             tc.userInterfaceStyle == .dark
                 ? UIColor.secondarySystemBackground
                 : UIColor(red: 0.937, green: 0.925, blue: 0.894, alpha: 1) // #EFECE4
