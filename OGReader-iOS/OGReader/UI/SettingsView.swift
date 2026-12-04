@@ -136,13 +136,8 @@ struct SettingsView: View {
         .scrollContentBackground(.hidden)
         .background(settings.themeMode.readerTheme?.bgColor ?? Color(.systemGroupedBackground))
         .navigationTitle("설정")
-        .fileImporter(
-            isPresented: $showFontImporter,
-            allowedContentTypes: [.font, UTType(filenameExtension: "ttf") ?? .font, UTType(filenameExtension: "otf") ?? .font, .data],
-            allowsMultipleSelection: true
-        ) { res in
-            switch res {
-            case .success(let urls):
+        .sheet(isPresented: $showFontImporter) {
+            FontDocumentPicker { urls in
                 var names: [String] = []
                 for u in urls {
                     if let opt = try? FontManager.shared.importFont(from: u) {
@@ -150,8 +145,6 @@ struct SettingsView: View {
                     }
                 }
                 statusMessage = names.isEmpty ? "글꼴 파일을 가져오지 못했습니다 (.ttf/.otf만 지원)." : "글꼴 추가됨: \(names.joined(separator: ", "))"
-            case .failure(let err):
-                statusMessage = "글꼴 가져오기 실패: \(err.localizedDescription)"
             }
         }
         .alert("백업에 책 파일도 포함할까요?", isPresented: $showBackupAlert) {
@@ -377,5 +370,50 @@ struct MarkdownDocView: View {
                 .textSelection(.enabled)
         }
         .navigationTitle(title)
+    }
+}
+
+struct FontDocumentPicker: UIViewControllerRepresentable {
+    var onPick: ([URL]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, dismiss: dismiss)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let types: [UTType] = [
+            .font,
+            UTType(filenameExtension: "ttf") ?? .font,
+            UTType(filenameExtension: "otf") ?? .font,
+            UTType(filenameExtension: "woff") ?? .font,
+            UTType(filenameExtension: "woff2") ?? .font,
+            .data
+        ]
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: ([URL]) -> Void
+        let dismiss: DismissAction
+
+        init(onPick: @escaping ([URL]) -> Void, dismiss: DismissAction) {
+            self.onPick = onPick
+            self.dismiss = dismiss
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            dismiss()
+            onPick(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            dismiss()
+        }
     }
 }

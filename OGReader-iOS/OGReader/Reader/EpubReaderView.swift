@@ -487,13 +487,8 @@ struct EpubReaderView: View {
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .shadow(radius: 12)
         .padding()
-        .fileImporter(
-            isPresented: $showFontImporter,
-            allowedContentTypes: [.font, UTType(filenameExtension: "ttf") ?? .font, UTType(filenameExtension: "otf") ?? .font, .data],
-            allowsMultipleSelection: true
-        ) { res in
-            switch res {
-            case .success(let urls):
+        .sheet(isPresented: $showFontImporter) {
+            FontDocumentPicker { urls in
                 var importedCount = 0
                 for u in urls {
                     if let opt = try? FontManager.shared.importFont(from: u) {
@@ -507,8 +502,6 @@ struct EpubReaderView: View {
                 } else {
                     toastMsg = "지원하지 않는 글꼴 파일입니다 (.ttf/.otf)"
                 }
-            case .failure(let err):
-                toastMsg = "글꼴 가져오기 실패: \(err.localizedDescription)"
             }
         }
     }
