@@ -1,4 +1,5 @@
 import SwiftUI
+import VisionKit
 
 struct ServerListView: View {
     private let settings = ServerSettings.shared
@@ -96,6 +97,7 @@ struct ServerEditSheet: View {
     @State private var testing = false
     @State private var testResult: String?
     @State private var show115QR = false
+    @State private var showCookieScanner = false
 
     init(server: Server, isNew: Bool, onSave: @escaping (Server) -> Void) {
         self._server = State(initialValue: server)
@@ -148,7 +150,14 @@ struct ServerEditSheet: View {
                         } label: {
                             Label("QR 코드로 로그인 (115 앱 스캔)", systemImage: "qrcode.viewfinder")
                         }
-                        SecureField("쿠키 (UID=...; CID=...; SEID=...)", text: $server.password)
+                        if DataScannerViewController.isSupported {
+                            Button {
+                                showCookieScanner = true
+                            } label: {
+                                Label("카메라로 스캔 (PC 화면 쿠키 / QR)", systemImage: "camera.viewfinder")
+                            }
+                        }
+                        TextField("쿠키 (UID=...; CID=...; SEID=...)", text: $server.password)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     } else {
@@ -207,6 +216,12 @@ struct ServerEditSheet: View {
                 Cloud115QRLoginSheet { cookie in
                     server.password = cookie
                     testResult = "QR 로그인 완료! 저장 후 바로 탐색할 수 있습니다."
+                }
+            }
+            .sheet(isPresented: $showCookieScanner) {
+                CookieCameraScannerSheet { scanned in
+                    server.password = scanned.trimmingCharacters(in: .whitespacesAndNewlines)
+                    testResult = "스캔 완료! '연결 확인' 또는 '저장'을 눌러주세요."
                 }
             }
         }
@@ -1118,5 +1133,82 @@ struct Cloud115BrowseView: View {
         selectMode = false
         selectedIds.removeAll()
         statusBanner = fail == 0 ? "\(ok)개 가져오기 완료" : "\(ok)개 완료, \(fail)개 실패"
+    }
+}
+
+struct CookieCameraScannerSheet: View {
+    let onScan: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .bottom) {
+                CookieDataScannerView { value in
+                    onScan(value)
+                    dismiss()
+                }
+                .ignoresSafeArea()
+
+                Text("PC 화면의 쿠키 텍스트 또는 QR 코드를 비춘 뒤 화면에서 탭하세요.")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.72), in: Capsule())
+                    .padding(.bottom, 28)
+            }
+            .navigationTitle("쿠키 / QR 스캔")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("닫기") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct CookieDataScannerView: UIViewControllerRepresentable {
+    let onScan: (String) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onScan: onScan)
+    }
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let vc = DataScannerViewController(
+            recognizedDataTypes: [.text(), .barcode(symbologies: [.qr])],
+            qualityLevel: .balanced,
+            recognizesMultipleItems: false,
+            isHighFrameRateTrackingEnabled: false,
+            isHighlightingEnabled: true
+        )
+        vc.delegate = context.coordinator
+        try? vc.startScanning()
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: DataScannerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ uiViewController: DataScannerViewController, coordinator: Coordinator) {
+        uiViewController.stopScanning()
+    }
+
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        let onScan: (String) -> Void
+        init(onScan: @escaping (String) -> Void) { self.onScan = onScan }
+
+        func dataScanner(_ dataScanner: DataScannerViewController, didTapOn item: RecognizedItem) {
+            switch item {
+            case .text(let t):
+                onScan(t.transcript)
+            case .barcode(let b):
+                if let payload = b.payloadStringValue {
+                    onScan(payload)
+                }
+            @unknown default:
+                break
+            }
+        }
     }
 }
