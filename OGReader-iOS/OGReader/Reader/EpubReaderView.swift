@@ -97,7 +97,7 @@ struct EpubReaderView: View {
                     turnStyle: prefs.turnStyle,
                     controller: bridge
                 )
-                .ignoresSafeArea(.container, edges: .all)
+                .ignoresSafeArea()
             } else {
                 ProgressView("책 여는 중...")
             }
