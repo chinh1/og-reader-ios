@@ -185,6 +185,7 @@ struct ComicPdfReaderView: View {
     private var topBar: some View {
         HStack(spacing: 14) {
             Button {
+                AppSettings.shared.lastOpenBookId = nil
                 cleanup()
                 dismiss()
             } label: {
@@ -275,6 +276,7 @@ struct ComicPdfReaderView: View {
     }
 
     private func setup() {
+        AppSettings.shared.lastOpenBookId = bookId
         let b = AppDatabase.shared.getBook(bookId)
         book = b
         if b?.isPdf == true, let pdfURL = BookStore.shared.originalURL(for: bookId), let doc = PDFDocument(url: pdfURL) {

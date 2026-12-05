@@ -210,6 +210,7 @@ struct EpubReaderView: View {
     private var topBar: some View {
         HStack(spacing: 12) {
             Button {
+                AppSettings.shared.lastOpenBookId = nil
                 cleanupReader()
                 dismiss()
             } label: {
@@ -834,6 +835,7 @@ struct EpubReaderView: View {
     // MARK: - Logic
 
     private func setupReader() {
+        AppSettings.shared.lastOpenBookId = bookId
         let b = AppDatabase.shared.getBook(bookId)
         book = b
         pkg = BookStore.shared.loadEpubPackage(bookId: bookId)

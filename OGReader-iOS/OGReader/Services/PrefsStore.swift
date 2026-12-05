@@ -93,6 +93,12 @@ final class AppSettings {
     var showHead: Bool {
         didSet { defaults.set(showHead, forKey: "reader_show_head") }
     }
+    var autoResumeLastBook: Bool {
+        didSet { defaults.set(autoResumeLastBook, forKey: "app_auto_resume_last_book") }
+    }
+    var lastOpenBookId: String? {
+        didSet { defaults.set(lastOpenBookId, forKey: "app_last_open_book_id") }
+    }
 
     private init() {
         self.themeMode = AppThemeMode(rawValue: defaults.string(forKey: "app_theme_mode") ?? "") ?? .system
@@ -121,6 +127,8 @@ final class AppSettings {
         self.keepScreenOn = defaults.object(forKey: "reader_keep_screen_on") as? Bool ?? true
         self.hideStatusBar = defaults.object(forKey: "reader_hide_status_bar") as? Bool ?? true
         self.showHead = defaults.object(forKey: "reader_show_head") as? Bool ?? true
+        self.autoResumeLastBook = defaults.object(forKey: "app_auto_resume_last_book") as? Bool ?? true
+        self.lastOpenBookId = defaults.string(forKey: "app_last_open_book_id")
     }
 
     var eInkMode: Bool { themeMode == .eink }

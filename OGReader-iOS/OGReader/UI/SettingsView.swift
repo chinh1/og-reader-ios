@@ -65,6 +65,11 @@ struct SettingsView: View {
                     get: { settings.resumeAloudOnReopen },
                     set: { settings.resumeAloudOnReopen = $0 }
                 ))
+
+                Toggle("앱 실행 시 읽던 책 자동 열기", isOn: Binding(
+                    get: { settings.autoResumeLastBook },
+                    set: { settings.autoResumeLastBook = $0 }
+                ))
             }
 
             Section("내 글꼴 (\(FontManager.shared.customFonts.count)개)") {

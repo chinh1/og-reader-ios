@@ -6,6 +6,7 @@ struct OGReaderApp: App {
     @State private var openingBook: BookEntity?
     @State private var showAudioPlayer = false
     @State private var openAlertMessage: String?
+    @State private var didAutoResume = false
     private let settings = AppSettings.shared
     private let downloads = DownloadManager.shared
 
@@ -82,6 +83,18 @@ struct OGReaderApp: App {
                 Button("확인", role: .cancel) {}
             } message: {
                 Text(openAlertMessage ?? "")
+            }
+            .onAppear {
+                if !didAutoResume {
+                    didAutoResume = true
+                    if settings.autoResumeLastBook,
+                       let lastId = settings.lastOpenBookId,
+                       let b = AppDatabase.shared.getBook(lastId) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            if openingBook == nil { openingBook = b }
+                        }
+                    }
+                }
             }
         }
     }
