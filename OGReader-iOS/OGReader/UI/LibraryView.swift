@@ -98,6 +98,12 @@ struct LibraryView: View {
         return list
     }
 
+    private var continueBook: BookEntity? {
+        db.books
+            .filter { ($0.lastReadAt ?? 0) > 0 }
+            .max(by: { ($0.lastReadAt ?? 0) < ($1.lastReadAt ?? 0) })
+    }
+
     var body: some View {
         NavigationStack(path: $navPath) {
             VStack(spacing: 0) {
@@ -116,6 +122,12 @@ struct LibraryView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if tileView {
                     ScrollView {
+                        if searchText.isEmpty && !selecting && selectedTab == .all, let cb = continueBook {
+                            continueReadingCard(cb)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 8)
+                                .padding(.bottom, 4)
+                        }
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 14, alignment: .top)], spacing: 18) {
                             ForEach(filteredBooks) { book in
                                 BookTileView(
@@ -138,6 +150,12 @@ struct LibraryView: View {
                     }
                 } else {
                     List {
+                        if searchText.isEmpty && !selecting && selectedTab == .all, let cb = continueBook {
+                            continueReadingCard(cb)
+                                .listRowBackground(shelfBg)
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                        }
                         ForEach(filteredBooks) { book in
                             BookRowView(
                                 book: book,
@@ -331,6 +349,51 @@ struct LibraryView: View {
         .padding(.horizontal, 20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(shelfBg.ignoresSafeArea())
+    }
+
+    private func continueReadingCard(_ book: BookEntity) -> some View {
+        let split = TitleDisplay.split(book.title, author: book.author, progress: book.progress, aheadPct: nil)
+        let pct = Int((max(0, min(1, book.progress)) * 100).rounded())
+        return Button {
+            handleBookTap(book)
+        } label: {
+            HStack(spacing: 14) {
+                BookCoverView(book: book, displayTitle: split.title)
+                    .frame(width: 52, height: 78)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .shadow(color: .black.opacity(0.10), radius: 4, y: 2)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("이어 읽기")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(brandGreen)
+                    Text(split.title)
+                        .font(.system(size: 16, weight: .semibold, design: .serif))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    HStack(spacing: 8) {
+                        ProgressView(value: Double(max(0, min(1, book.progress))))
+                            .tint(brandGreen)
+                        Text("\(pct)%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                Image(systemName: "play.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(brandGreen, in: Circle())
+            }
+            .padding(12)
+            .background(chipBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: .black.opacity(0.05), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
     }
 
     private func addSheetRow(icon: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
@@ -531,6 +594,12 @@ private struct BookTileView: View {
     let selecting: Bool
     let aheadPct: Float?
 
+    private var continueBook: BookEntity? {
+        db.books
+            .filter { ($0.lastReadAt ?? 0) > 0 }
+            .max(by: { ($0.lastReadAt ?? 0) < ($1.lastReadAt ?? 0) })
+    }
+
     var body: some View {
         let parsed = TitleDisplay.split(book.title, author: book.author, progress: book.progress, aheadPct: aheadPct)
         let isDownloaded = BookStore.shared.hasBookFiles(book.id) || AudioDownloadManager.shared.isBookKept(rowId: book.id)
@@ -598,6 +667,12 @@ private struct BookRowView: View {
     let selecting: Bool
     let aheadPct: Float?
 
+    private var continueBook: BookEntity? {
+        db.books
+            .filter { ($0.lastReadAt ?? 0) > 0 }
+            .max(by: { ($0.lastReadAt ?? 0) < ($1.lastReadAt ?? 0) })
+    }
+
     var body: some View {
         let parsed = TitleDisplay.split(book.title, author: book.author, progress: book.progress, aheadPct: aheadPct)
         HStack(spacing: 12) {
@@ -635,6 +710,12 @@ struct BookCoverView: View {
     private var autoTheme: (bg: Color, fg: Color) {
         let h = book.title.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
         return Self.palette[abs(h) % Self.palette.count]
+    }
+
+    private var continueBook: BookEntity? {
+        db.books
+            .filter { ($0.lastReadAt ?? 0) > 0 }
+            .max(by: { ($0.lastReadAt ?? 0) < ($1.lastReadAt ?? 0) })
     }
 
     var body: some View {
