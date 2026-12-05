@@ -594,12 +594,6 @@ private struct BookTileView: View {
     let selecting: Bool
     let aheadPct: Float?
 
-    private var continueBook: BookEntity? {
-        db.books
-            .filter { ($0.lastReadAt ?? 0) > 0 }
-            .max(by: { ($0.lastReadAt ?? 0) < ($1.lastReadAt ?? 0) })
-    }
-
     var body: some View {
         let parsed = TitleDisplay.split(book.title, author: book.author, progress: book.progress, aheadPct: aheadPct)
         let isDownloaded = BookStore.shared.hasBookFiles(book.id) || AudioDownloadManager.shared.isBookKept(rowId: book.id)
@@ -667,12 +661,6 @@ private struct BookRowView: View {
     let selecting: Bool
     let aheadPct: Float?
 
-    private var continueBook: BookEntity? {
-        db.books
-            .filter { ($0.lastReadAt ?? 0) > 0 }
-            .max(by: { ($0.lastReadAt ?? 0) < ($1.lastReadAt ?? 0) })
-    }
-
     var body: some View {
         let parsed = TitleDisplay.split(book.title, author: book.author, progress: book.progress, aheadPct: aheadPct)
         HStack(spacing: 12) {
@@ -710,12 +698,6 @@ struct BookCoverView: View {
     private var autoTheme: (bg: Color, fg: Color) {
         let h = book.title.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
         return Self.palette[abs(h) % Self.palette.count]
-    }
-
-    private var continueBook: BookEntity? {
-        db.books
-            .filter { ($0.lastReadAt ?? 0) > 0 }
-            .max(by: { ($0.lastReadAt ?? 0) < ($1.lastReadAt ?? 0) })
     }
 
     var body: some View {
