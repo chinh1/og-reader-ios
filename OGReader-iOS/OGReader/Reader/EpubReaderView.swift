@@ -110,14 +110,17 @@ struct EpubReaderView: View {
                         toggleCornerBookmark()
                     } label: {
                         Image(systemName: hasBookmarkHere ? "bookmark.fill" : "bookmark")
-                            .font(.system(size: 16))
+                            .font(.system(size: 15))
                             .foregroundStyle(hasBookmarkHere ? resolvedTheme.accentColor : resolvedTheme.mutedColor.opacity(0.45))
-                            .padding(14)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
                     }
                 }
                 Spacer()
             }
-            .padding(.top, 2)
+            .ignoresSafeArea(.container, edges: .top)
+            .padding(.top, AppSettings.shared.hideStatusBar ? 14 : 46)
+            .padding(.trailing, 4)
 
             // Read-Aloud Mini Bar
             if ReadAloudEngine.shared.isActive {
