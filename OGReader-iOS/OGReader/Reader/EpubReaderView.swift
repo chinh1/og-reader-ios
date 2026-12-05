@@ -118,9 +118,9 @@ struct EpubReaderView: View {
                 }
                 Spacer()
             }
-            .ignoresSafeArea(.container, edges: .top)
             .padding(.top, AppSettings.shared.hideStatusBar ? 14 : 46)
             .padding(.trailing, 4)
+            .ignoresSafeArea()
 
             // Read-Aloud Mini Bar
             if ReadAloudEngine.shared.isActive {
@@ -970,7 +970,7 @@ struct EpubReaderView: View {
             anchor: anchorId,
             padTop: {
                 let head = AppSettings.shared.showHead
-                let base = head ? 76 : 56
+                let base = head ? 80 : 62
                 return base + prefs.marginV
             }(),
             padBottom: max(28, 20 + prefs.marginV),
