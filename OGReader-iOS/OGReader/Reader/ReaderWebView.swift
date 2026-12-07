@@ -170,7 +170,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         guard let snap = wv.snapshotView(afterScreenUpdates: false) else { return nil }
 
         let dim = UIView(frame: host.bounds)
-        dim.backgroundColor = UIColor.black.withAlphaComponent(0.24)
+        dim.backgroundColor = UIColor.black.withAlphaComponent(0.12)
         dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         dim.isUserInteractionEnabled = false
 
@@ -200,6 +200,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
 
     private func cleanupDragViews() {
         webView?.transform = .identity
+        webView?.alpha = 1
         dragSheet?.removeFromSuperview()
         dragDim?.removeFromSuperview()
         dragSheet = nil
@@ -259,10 +260,18 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         if let overlay = makeCoverOverlay(for: wv) {
             dragSheet = overlay.sheet
             dragDim = overlay.dim
-            wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 40, y: 0)
+            wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 26, y: 0)
         }
         if !isEdge {
-            wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
+            wv.alpha = 0
+            wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();") { [weak wv] _, _ in
+                DispatchQueue.main.async {
+                    guard let wv else { return }
+                    UIView.animate(withDuration: 0.08) {
+                        wv.alpha = 1
+                    }
+                }
+            }
         }
     }
 
@@ -280,7 +289,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         sheet.transform = CGAffineTransform(translationX: clamped, y: 0)
         let progress = min(1, abs(clamped) / dragWidth)
         dim.alpha = max(0, 1 - progress)
-        webView?.transform = CGAffineTransform(translationX: CGFloat(dragDir) * 40 * (1 - progress), y: 0)
+        webView?.transform = CGAffineTransform(translationX: CGFloat(dragDir) * 26 * (1 - progress), y: 0)
     }
 
     private func endInteractiveTurn(dx: CGFloat, vx: CGFloat) {
@@ -356,7 +365,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             }
             UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
                 sheet.transform = .identity
-                wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 40, y: 0)
+                wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 26, y: 0)
                 dim.alpha = 1
             }, completion: { _ in
                 self.cleanupDragViews()
@@ -396,7 +405,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
             return
         }
-        wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 40, y: 0)
+        wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 26, y: 0)
         wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak wv] in
