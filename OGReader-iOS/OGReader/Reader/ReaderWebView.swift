@@ -80,6 +80,8 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     var onLookup: ((String) -> Void)?
     var onOpenImage: ((String) -> Void)?
     var onEdge: ((Int, Float) -> Void)?
+    var onEdgePreload: ((Int) -> Void)?
+    var onEdgeRevert: ((Int) -> Void)?
     var onLink: ((String) -> Void)?
     var onReady: (() -> Void)?
     var onCopy: ((String) -> Void)?
@@ -257,7 +259,9 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             dragSheet = overlay.sheet
             dragDim = overlay.dim
         }
-        if !isEdge {
+        if isEdge {
+            onEdgePreload?(dir)
+        } else {
             wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
         }
     }
@@ -321,19 +325,13 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
 
         if commit {
             if dragIsEdge {
-                pendingEdgeOverlay?.sheet.removeFromSuperview()
-                pendingEdgeOverlay?.dim.removeFromSuperview()
-                pendingEdgeOverlay = (sheet, dim, dir)
-                dragSheet = nil
-                dragDim = nil
-                dragStartX = nil
-                dragDir = 0
-                dragIsEdge = false
                 let targetX: CGFloat = dir > 0 ? -(w + 24) : (w + 24)
-                UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
                     sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
-                }
-                onEdge?(dir, 0.5)
+                    dim.alpha = 0
+                }, completion: { _ in
+                    self.cleanupDragViews()
+                })
                 return
             }
             let targetX: CGFloat = dir > 0 ? -(w + 24) : (w + 24)
@@ -344,7 +342,9 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 self.cleanupDragViews()
             })
         } else {
-            if !dragIsEdge {
+            if dragIsEdge {
+                onEdgeRevert?(dir)
+            } else {
                 wv.evaluateJavaScript("window.Reader && window.Reader.revertTurn(\(dir));", completionHandler: nil)
             }
             UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {

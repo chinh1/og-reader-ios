@@ -917,6 +917,22 @@ struct EpubReaderView: View {
         bridge.onOpenImage = { src in
             self.viewingImageURL = src
         }
+        bridge.onEdgePreload = { dir in
+            guard let pkg else { return }
+            if dir > 0, spineIndex + 1 < pkg.spine.count {
+                loadChapter(spineIndex + 1, start: 0)
+            } else if dir < 0, spineIndex > 0 {
+                loadChapter(spineIndex - 1, start: 1)
+            }
+        }
+        bridge.onEdgeRevert = { dir in
+            guard let pkg else { return }
+            if dir > 0, spineIndex > 0 {
+                loadChapter(spineIndex - 1, start: 1)
+            } else if dir < 0, spineIndex + 1 < pkg.spine.count {
+                loadChapter(spineIndex + 1, start: 0)
+            }
+        }
         bridge.onEdge = { dir, _ in
             guard let pkg else { return }
             if dir > 0 {

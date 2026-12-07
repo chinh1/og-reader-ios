@@ -12,7 +12,11 @@ body {
   color: inherit !important;
   background-color: transparent !important;
 }
-#content, #content * { box-sizing: border-box; }
+#content, #content * { box-sizing: border-box !important; }
+#content { width: auto !important; max-width: 100% !important; margin-left: 0 !important; margin-right: 0 !important; }
+#content div, #content p, #content section, #content article, #content blockquote, #content ul, #content ol {
+  width: auto !important; max-width: 100% !important;
+}
 #content * { max-width: 100% !important; }
 #content { background-image: none !important; }
 /* dark pages: drop the book's background pictures too, they assume dark text */
