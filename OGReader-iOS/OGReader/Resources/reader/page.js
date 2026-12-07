@@ -1077,7 +1077,7 @@
     },
     commitTurn: function () { commitTurn(); },
     cancelTurn: function () { clearTimeout(turnTimer); pendingTurn = null; },
-    revertTurn: function (d) { clearTimeout(turnTimer); pendingTurn = null; go(page - d, false); },
+    revertTurn: function (d) { clearTimeout(turnTimer); if (pendingTurn !== null) { pendingTurn = null; } else { go(page - d, false); } },
     /* 104: back, full screen, closes only what lies on the page — a selection, else the note popup
        (a highlight's kept start stays: pages are being turned to find its end) */
     back: function () {

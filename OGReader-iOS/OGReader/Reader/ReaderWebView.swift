@@ -360,15 +360,21 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 self.cleanupDragViews()
             })
         } else {
-            if !dragIsEdge {
-                wv.evaluateJavaScript("window.Reader && window.Reader.revertTurn(\(dir));", completionHandler: nil)
-            }
+            let wasEdge = dragIsEdge
             UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
                 sheet.transform = .identity
                 wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 26, y: 0)
                 dim.alpha = 1
             }, completion: { _ in
-                self.cleanupDragViews()
+                if !wasEdge {
+                    wv.evaluateJavaScript("window.Reader && window.Reader.revertTurn(\(dir));") { _, _ in
+                        DispatchQueue.main.async {
+                            self.cleanupDragViews()
+                        }
+                    }
+                } else {
+                    self.cleanupDragViews()
+                }
             })
         }
     }
