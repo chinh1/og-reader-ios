@@ -214,20 +214,17 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         if pendingEdgeOverlay != nil { return }
         if let overlay = makeCoverOverlay(for: wv) {
             pendingEdgeOverlay = (overlay.sheet, overlay.dim, dir)
+            let targetX: CGFloat = dir > 0 ? -(wv.bounds.width + 24) : (wv.bounds.width + 24)
+            UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                overlay.sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
+            }
         }
     }
 
     private func finishChapterTransition() {
-        guard let edge = pendingEdgeOverlay, let wv = webView else {
-            pendingEdgeOverlay?.sheet.removeFromSuperview()
-            pendingEdgeOverlay?.dim.removeFromSuperview()
-            pendingEdgeOverlay = nil
-            return
-        }
+        guard let edge = pendingEdgeOverlay else { return }
         pendingEdgeOverlay = nil
-        let targetX: CGFloat = edge.dir > 0 ? -(wv.bounds.width + 24) : (wv.bounds.width + 24)
-        UIView.animate(withDuration: 0.28, delay: 0.02, options: [.curveEaseOut, .allowUserInteraction], animations: {
-            edge.sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
             edge.dim.alpha = 0
         }, completion: { _ in
             edge.sheet.removeFromSuperview()
@@ -332,6 +329,10 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 dragStartX = nil
                 dragDir = 0
                 dragIsEdge = false
+                let targetX: CGFloat = dir > 0 ? -(w + 24) : (w + 24)
+                UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
+                }
                 onEdge?(dir, 0.5)
                 return
             }

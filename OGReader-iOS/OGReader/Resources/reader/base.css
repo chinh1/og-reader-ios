@@ -12,7 +12,7 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 /* defaults with zero id-specificity (:where), so the book's own CSS can override them */
-#content { text-align: justify; }
+:where(#content) { text-align: justify; }
 :where(#content) :where(h1, h2, h3, h4) { line-height: 1.4; break-after: avoid; }
 :where(#content) h1 { font-size: 1.5em; margin: 0.6em 0 0.9em; }
 :where(#content) h2 { font-size: 1.3em; margin: 0.8em 0 0.7em; }
@@ -22,7 +22,8 @@ body {
 :where(#content) :where(h5, h6) { font-size: 1em; line-height: 1.4; break-after: avoid; }
 :where(html.plain #content) p { margin: 0 0 0.85em; }
 :where(html.plain #content) :where(h1, h2, h3, h4) { text-align: left; }
-:where(#content) :where(img, svg) { display: block; max-width: 100%; height: auto; margin: 0.6em auto; }
+:where(html.plain #content) :where(img, svg) { display: block; max-width: 100%; height: auto; margin: 0.6em auto; }
+:where(html.pub #content) :where(img, svg) { max-width: 100%; height: auto; }
 #content img, #content svg { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 :where(#content) table { max-width: 100%; border-collapse: collapse; }
 :where(#content) pre { white-space: pre-wrap; }

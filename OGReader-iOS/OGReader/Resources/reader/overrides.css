@@ -12,7 +12,8 @@ body {
   color: inherit !important;
   background-color: transparent !important;
 }
-#content * { max-width: 100%; }
+#content, #content * { box-sizing: border-box; }
+#content * { max-width: 100% !important; }
 #content { background-image: none !important; }
 /* dark pages: drop the book's background pictures too, they assume dark text */
 html.dark #content * { background-image: none !important; }
@@ -90,8 +91,8 @@ html.paged #book {
   column-fill: auto;
   overflow: hidden;
 }
-html.paged #content img, html.paged #content svg {
-  max-height: var(--img-max) !important; width: auto; object-fit: contain; break-inside: avoid;
+:where(html.paged #content) :where(img, svg) {
+  max-width: 100%; max-height: var(--img-max) !important; object-fit: contain; break-inside: avoid;
 }
 html.paged #content iframe, html.paged #content video, html.paged #content embed, html.paged #content object {
   max-height: var(--img-max); break-inside: avoid;
