@@ -60,6 +60,7 @@ final class OGAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 }
 
 final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavigationDelegate, ObservableObject {
+    weak var containerView: UIView?
     weak var webView: WKWebView?
     var lastToken: String = ""
     var turnStyle: TurnStyle = .cover
@@ -124,7 +125,8 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 let dir = (args.first as? NSNumber)?.intValue ?? 1
                 let w = (args.dropFirst(2).first as? NSNumber)?.doubleValue ?? 0
                 let isEdge = ((args.dropFirst(3).first as? NSNumber)?.intValue ?? 0) != 0
-                self.beginInteractiveTurn(dir: dir, width: CGFloat(w), isEdge: isEdge)
+                let startX = (args.dropFirst(4).first as? NSNumber)?.doubleValue
+                self.beginInteractiveTurn(dir: dir, width: CGFloat(w), isEdge: isEdge, startX: startX.map { CGFloat($0) })
             case "dragMove":
                 let x = (args.first as? NSNumber)?.doubleValue ?? 0
                 self.updateInteractiveTurn(x: CGFloat(x))
@@ -162,15 +164,17 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     }
 
     private func makeCoverOverlay(for wv: WKWebView) -> (sheet: UIView, dim: UIView)? {
-        guard wv.bounds.width > 0, wv.bounds.height > 0 else { return nil }
+        let host = containerView ?? wv
+        guard host.bounds.width > 0, host.bounds.height > 0 else { return nil }
+        wv.transform = .identity
         guard let snap = wv.snapshotView(afterScreenUpdates: false) else { return nil }
 
-        let dim = UIView(frame: wv.bounds)
+        let dim = UIView(frame: host.bounds)
         dim.backgroundColor = UIColor.black.withAlphaComponent(0.24)
         dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         dim.isUserInteractionEnabled = false
 
-        let sheet = UIView(frame: wv.bounds)
+        let sheet = UIView(frame: host.bounds)
         sheet.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         sheet.isUserInteractionEnabled = false
         sheet.layer.shadowColor = UIColor.black.cgColor
@@ -189,12 +193,13 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         card.addSubview(snap)
         sheet.addSubview(card)
 
-        wv.addSubview(dim)
-        wv.addSubview(sheet)
+        host.addSubview(dim)
+        host.addSubview(sheet)
         return (sheet, dim)
     }
 
     private func cleanupDragViews() {
+        webView?.transform = .identity
         dragSheet?.removeFromSuperview()
         dragDim?.removeFromSuperview()
         dragSheet = nil
@@ -209,14 +214,17 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         if pendingEdgeOverlay != nil { return }
         if let overlay = makeCoverOverlay(for: wv) {
             pendingEdgeOverlay = (overlay.sheet, overlay.dim, dir)
+            wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 40, y: 0)
             let targetX: CGFloat = dir > 0 ? -(wv.bounds.width + 24) : (wv.bounds.width + 24)
             UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
                 overlay.sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
+                wv.transform = .identity
             }
         }
     }
 
     private func finishChapterTransition() {
+        webView?.transform = .identity
         guard let edge = pendingEdgeOverlay else { return }
         pendingEdgeOverlay = nil
         UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
@@ -227,12 +235,12 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         })
     }
 
-    private func beginInteractiveTurn(dir: Int, width: CGFloat, isEdge: Bool = false) {
+    private func beginInteractiveTurn(dir: Int, width: CGFloat, isEdge: Bool = false, startX: CGFloat? = nil) {
         guard let wv = webView else { return }
         cleanupDragViews()
         dragDir = dir
         dragWidth = width > 0 ? width : max(1, wv.bounds.width)
-        dragStartX = nil
+        dragStartX = startX
         dragIsEdge = isEdge
 
         if turnStyle == .curl {
@@ -251,6 +259,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         if let overlay = makeCoverOverlay(for: wv) {
             dragSheet = overlay.sheet
             dragDim = overlay.dim
+            wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 40, y: 0)
         }
         if !isEdge {
             wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
@@ -271,6 +280,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         sheet.transform = CGAffineTransform(translationX: clamped, y: 0)
         let progress = min(1, abs(clamped) / dragWidth)
         dim.alpha = max(0, 1 - progress)
+        webView?.transform = CGAffineTransform(translationX: CGFloat(dragDir) * 40 * (1 - progress), y: 0)
     }
 
     private func endInteractiveTurn(dx: CGFloat, vx: CGFloat) {
@@ -327,6 +337,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 let targetX: CGFloat = dir > 0 ? -(w + 24) : (w + 24)
                 UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
                     sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
+                    wv.transform = .identity
                 }
                 onEdge?(dir, 0.5)
                 return
@@ -334,6 +345,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             let targetX: CGFloat = dir > 0 ? -(w + 24) : (w + 24)
             UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
                 sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
+                wv.transform = .identity
                 dim.alpha = 0
             }, completion: { _ in
                 self.cleanupDragViews()
@@ -344,6 +356,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             }
             UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
                 sheet.transform = .identity
+                wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 40, y: 0)
                 dim.alpha = 1
             }, completion: { _ in
                 self.cleanupDragViews()
@@ -383,6 +396,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
             return
         }
+        wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 40, y: 0)
         wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak wv] in
@@ -394,8 +408,10 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             let targetX: CGFloat = dir > 0 ? -(wv.bounds.width + 24) : (wv.bounds.width + 24)
             UIView.animate(withDuration: 0.30, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
                 overlay.sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
+                wv.transform = .identity
                 overlay.dim.alpha = 0
             }, completion: { _ in
+                wv.transform = .identity
                 overlay.sheet.removeFromSuperview()
                 overlay.dim.removeFromSuperview()
             })
@@ -410,7 +426,11 @@ struct ReaderWebView: UIViewRepresentable {
     let turnStyle: TurnStyle
     let controller: ReaderWebBridgeController
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .clear
+        container.clipsToBounds = true
+
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(OGAssetSchemeHandler(), forURLScheme: "ogreader")
         config.userContentController.add(controller, name: "oasis")
@@ -425,15 +445,18 @@ struct ReaderWebView: UIViewRepresentable {
         wv.scrollView.showsHorizontalScrollIndicator = false
         wv.scrollView.bounces = false
         wv.navigationDelegate = controller
+        wv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(wv)
+        controller.containerView = container
         controller.webView = wv
-        return wv
+        return container
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
+    func updateUIView(_ uiView: UIView, context: Context) {
         controller.turnStyle = turnStyle
-        if controller.lastToken != loadToken {
+        if controller.lastToken != loadToken, let wv = controller.webView {
             controller.lastToken = loadToken
-            uiView.loadHTMLString(html, baseURL: baseURL)
+            wv.loadHTMLString(html, baseURL: baseURL)
         }
     }
 }

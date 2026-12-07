@@ -86,11 +86,15 @@ html.paged #chapnav { display: none; }
 
 /* book mode */
 html.paged, html.paged body { height: 100%; overflow: hidden; }
-html.paged #book {
+html.paged #vp {
   position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+  overflow: hidden;
+}
+html.paged #book {
+  position: relative;
+  height: 100%;
   box-sizing: border-box;
   column-fill: auto;
-  overflow: hidden;
 }
 :where(html.paged #content) :where(img, svg) {
   max-width: 100%; max-height: var(--img-max) !important; object-fit: contain; break-inside: avoid;

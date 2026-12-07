@@ -238,9 +238,11 @@ enum ReaderHtmlBuilder {
         <style>\(overridesCSS)</style>
         </head>
         <body>
+        <div id="vp">
         <div id="book">
           <div id="content" class="\(esc(doc.bodyClass))">\(doc.bodyHtml)</div>
           <div id="chapnav"><button id="cprev">◀ 이전 장</button><button id="cnext">다음 장 ▶</button></div>
+        </div>
         </div>
         <div id="hlbar"></div>
         <div id="hlstart"></div>

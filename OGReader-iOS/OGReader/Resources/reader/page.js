@@ -1,6 +1,7 @@
 (function () {
   var CFG = __OG_CFG__;
   var html = document.documentElement;
+  var vp = document.getElementById('vp') || document.getElementById('book');
   var book = document.getElementById('book');
   var content = document.getElementById('content');
   var bar = document.getElementById('hlbar');
@@ -90,7 +91,7 @@
     if (!el) { anchorId = null; return false; }
     var r = el.getBoundingClientRect();
     if (paged) {
-      go(Math.floor((r.left + book.scrollLeft + 1) / W()));
+      go(Math.floor((r.left + vp.scrollLeft + 1) / W()));
     } else {
       window.scrollTo(0, Math.max(0, window.scrollY + r.top - padTop - 12));
       report();
@@ -116,6 +117,7 @@
         html.style.setProperty('--pair-half', half + 'px');
         html.style.setProperty('--pair-gap', middle + 'px');
       }
+      book.style.width = '';
       book.style.padding = padTop + 'px ' + R + 'px ' + padBottom + 'px ' + L + 'px';
       book.style.columnGap = gap + 'px';
       var colW = (W() - L - R - (cols - 1) * gap) / cols;
@@ -134,8 +136,9 @@
       }
       var h = book.clientHeight - padTop - padBottom - 24;
       html.style.setProperty('--img-max', h > 80 ? h + 'px' : 'none');
-      book.scrollLeft = 0;
+      vp.scrollLeft = 0;
       total = Math.max(1, Math.round((book.scrollWidth - 2) / W() + 0.49));
+      book.style.width = (total * W()) + 'px';
       if (!focusMark() && !goAnchor()) go(Math.round(f * (total - 1)));
     } else {
       book.style.cssText = '';
@@ -162,11 +165,11 @@
     }
     page = p;
     var x = page * W();
-    if (animated && turn === 'slide' && Math.abs(book.scrollLeft - x) <= W() + 2) {
+    if (animated && turn === 'slide' && Math.abs(vp.scrollLeft - x) <= W() + 2) {
       slideTo(x);
     } else {
       stopSlide();
-      book.scrollLeft = x;
+      vp.scrollLeft = x;
     }
     report();
   }
@@ -176,7 +179,7 @@
     if (pendingTurn === null) return;
     page = pendingTurn; pendingTurn = null;
     stopSlide();
-    book.scrollLeft = page * W();
+    vp.scrollLeft = page * W();
     report();
   }
 
@@ -185,13 +188,13 @@
   function stopSlide() { if (slideRaf) { cancelAnimationFrame(slideRaf); slideRaf = 0; } }
   function slideTo(x) {
     stopSlide();
-    var from = book.scrollLeft, dist = x - from, t0 = 0;
-    if (Math.abs(dist) < 1) { book.scrollLeft = x; return; }
+    var from = vp.scrollLeft, dist = x - from, t0 = 0;
+    if (Math.abs(dist) < 1) { vp.scrollLeft = x; return; }
     function step(ts) {
       if (!t0) t0 = ts;
       var k = Math.min(1, (ts - t0) / SLIDE_MS);
       var e = 1 - Math.pow(1 - k, 3);
-      book.scrollLeft = from + dist * e;
+      vp.scrollLeft = from + dist * e;
       slideRaf = k < 1 ? requestAnimationFrame(step) : 0;
     }
     slideRaf = requestAnimationFrame(step);
@@ -203,9 +206,9 @@
   function holdPage() {
     if (!paged || slideRaf !== 0 || pendingTurn !== null || slideDrag) return;
     var x = page * W();
-    if (Math.abs(book.scrollLeft - x) > 1) book.scrollLeft = x;
+    if (Math.abs(vp.scrollLeft - x) > 1) vp.scrollLeft = x;
   }
-  book.addEventListener('scroll', holdPage);
+  vp.addEventListener('scroll', holdPage);
 
   /* opened from the highlights list: keep that highlight in view until the reader interacts */
   var focusId = CFG.focus || null, flashed = false;
@@ -215,7 +218,7 @@
     if (!m) { focusId = null; return false; }
     var r = m.getBoundingClientRect();
     if (paged) {
-      go(Math.floor((r.left + book.scrollLeft) / W()));
+      go(Math.floor((r.left + vp.scrollLeft) / W()));
     } else {
       window.scrollTo(0, Math.max(0, window.scrollY + r.top - padTop - 48));
       report();
@@ -602,7 +605,7 @@
   function selPage(r) {
     if (!paged) return -1;
     var rs = r.getClientRects(), rc = rs.length ? rs[0] : r.getBoundingClientRect();
-    return Math.max(0, Math.min(total - 1, Math.floor((rc.left + book.scrollLeft + 1) / W())));
+    return Math.max(0, Math.min(total - 1, Math.floor((rc.left + vp.scrollLeft + 1) / W())));
   }
   /* the strip sits over the page number: the app hides its number while the strip is up */
   var stripUp = false;
@@ -956,7 +959,7 @@
       if (prev && r.left >= prev.left - 0.5 && r.right <= prev.right + 0.5 && r.top >= prev.top - 0.5 && r.bottom <= prev.bottom + 0.5) continue;
       prev = r;
       var d = document.createElement('div');
-      d.style.left = (r.left - bb.left + book.scrollLeft) + 'px';
+      d.style.left = (r.left - bb.left + vp.scrollLeft) + 'px';
       d.style.top = (r.top - bb.top + book.scrollTop) + 'px';
       d.style.width = r.width + 'px';
       d.style.height = r.height + 'px';
@@ -973,7 +976,7 @@
     if (!r) return;
     if (paged) {
       /* the page the sentence starts on (same rule as links / highlights) */
-      var p = Math.max(0, Math.min(total - 1, Math.floor((r.left + book.scrollLeft + 1) / W())));
+      var p = Math.max(0, Math.min(total - 1, Math.floor((r.left + vp.scrollLeft + 1) / W())));
       var want = pendingTurn !== null ? pendingTurn : page;
       if (p !== want) {
         focusId = null; anchorId = null;
@@ -1060,7 +1063,7 @@
     },
     setAnimate: function (on) { animate = !!on; turn = on ? 'slide' : 'none'; },
     setTurn: function (t) { turn = t; },
-    jumpBy: function (k) { stopSlide(); page = Math.max(0, Math.min(total - 1, page + k)); book.scrollLeft = page * W(); report(); },
+    jumpBy: function (k) { stopSlide(); page = Math.max(0, Math.min(total - 1, page + k)); vp.scrollLeft = page * W(); report(); },
     setTheme: function (vars, d) {
       for (var k in vars) html.style.setProperty(k, vars[k]);
       var bg = vars['--bg'] || '';
@@ -1094,7 +1097,7 @@
       if (at) { focusId = null; anchorId = null; }
       spread = !!on; layout(f);
       var r = at ? at.getClientRects()[0] : null;
-      if (r) { go(Math.floor((r.left + book.scrollLeft + 1) / W())); kept = { at: at, page: page }; }
+      if (r) { go(Math.floor((r.left + vp.scrollLeft + 1) / W())); kept = { at: at, page: page }; }
       if (tts && tts[ttsNow]) ttsPaint(ttsNow);
     },
     setFontFamily: function (stack, href) {
@@ -1131,7 +1134,7 @@
       layout(f);
       var r = at ? at.getClientRects()[0] : null;
       if (r) {
-        if (paged) go(Math.floor((r.left + book.scrollLeft + 1) / W()));
+        if (paged) go(Math.floor((r.left + vp.scrollLeft + 1) / W()));
         else {
           var head = headHeight();
           window.scrollTo(0, Math.max(0, window.scrollY + r.top - Math.max(padTop, head ? head + 8 : 0)));
@@ -1408,12 +1411,12 @@
       var raw = slideStartScroll - dx;
       if (raw < 0) raw = raw * 0.25;
       else if (raw > maxScroll) raw = maxScroll + (raw - maxScroll) * 0.25;
-      book.scrollLeft = Math.max(0, Math.min(maxScroll, raw));
+      vp.scrollLeft = Math.max(0, Math.min(maxScroll, raw));
       return;
     }
     if (!paged || (turn !== 'curl' && turn !== 'cover') || !window.Oasis || !window.Oasis.dragStart) return;
     if (!dragTurn) {
-      if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 1.2 || currentSelection()) return;
+      if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy) * 1.15 || currentSelection()) return;
       var dir = dx < 0 ? 1 : -1;
       var p = page + dir;
       var isEdge = (p < 0 && CFG.hasPrev) || (p > total - 1 && CFG.hasNext);
@@ -1421,7 +1424,7 @@
       dragTurn = dir;
       pendingTurn = isEdge ? -1 : p;
       clearTimeout(turnTimer);
-      window.Oasis.dragStart(dir, sy / window.innerHeight, W(), isEdge ? 1 : 0);
+      window.Oasis.dragStart(dir, sy / window.innerHeight, W(), isEdge ? 1 : 0, sx);
     }
     window.Oasis.dragMove(m.clientX, m.clientY);
   }, { passive: true });
