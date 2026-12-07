@@ -118,7 +118,20 @@
       }
       book.style.padding = padTop + 'px ' + R + 'px ' + padBottom + 'px ' + L + 'px';
       book.style.columnGap = gap + 'px';
-      book.style.columnWidth = ((W() - L - R - (cols - 1) * gap) / cols) + 'px';
+      var colW = (W() - L - R - (cols - 1) * gap) / cols;
+      book.style.columnWidth = colW + 'px';
+      var blocks = content.querySelectorAll('div, p, section, article, blockquote');
+      for (var bi = 0; bi < blocks.length; bi++) {
+        var b = blocks[bi];
+        var cs = getComputedStyle(b);
+        var ml = parseFloat(cs.marginLeft) || 0;
+        var mr = parseFloat(cs.marginRight) || 0;
+        var bw = parseFloat(cs.width) || 0;
+        if (ml + bw + mr > colW + 2 && bw > colW * 0.6) {
+          b.style.width = 'auto';
+          b.style.maxWidth = '100%';
+        }
+      }
       var h = book.clientHeight - padTop - padBottom - 24;
       html.style.setProperty('--img-max', h > 80 ? h + 'px' : 'none');
       book.scrollLeft = 0;

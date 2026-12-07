@@ -80,8 +80,6 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     var onLookup: ((String) -> Void)?
     var onOpenImage: ((String) -> Void)?
     var onEdge: ((Int, Float) -> Void)?
-    var onEdgePreload: ((Int) -> Void)?
-    var onEdgeRevert: ((Int) -> Void)?
     var onLink: ((String) -> Void)?
     var onReady: (() -> Void)?
     var onCopy: ((String) -> Void)?
@@ -165,12 +163,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
 
     private func makeCoverOverlay(for wv: WKWebView) -> (sheet: UIView, dim: UIView)? {
         guard wv.bounds.width > 0, wv.bounds.height > 0 else { return nil }
-        let renderer = UIGraphicsImageRenderer(bounds: wv.bounds)
-        let image = renderer.image { _ in
-            wv.drawHierarchy(in: wv.bounds, afterScreenUpdates: false)
-        }
-        let snap = UIImageView(image: image)
-        snap.contentMode = .scaleToFill
+        guard let snap = wv.snapshotView(afterScreenUpdates: false) else { return nil }
 
         let dim = UIView(frame: wv.bounds)
         dim.backgroundColor = UIColor.black.withAlphaComponent(0.24)
@@ -259,9 +252,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             dragSheet = overlay.sheet
             dragDim = overlay.dim
         }
-        if isEdge {
-            onEdgePreload?(dir)
-        } else {
+        if !isEdge {
             wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
         }
     }
@@ -325,13 +316,19 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
 
         if commit {
             if dragIsEdge {
+                pendingEdgeOverlay?.sheet.removeFromSuperview()
+                pendingEdgeOverlay?.dim.removeFromSuperview()
+                pendingEdgeOverlay = (sheet, dim, dir)
+                dragSheet = nil
+                dragDim = nil
+                dragStartX = nil
+                dragDir = 0
+                dragIsEdge = false
                 let targetX: CGFloat = dir > 0 ? -(w + 24) : (w + 24)
-                UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                UIView.animate(withDuration: 0.26, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
                     sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
-                    dim.alpha = 0
-                }, completion: { _ in
-                    self.cleanupDragViews()
-                })
+                }
+                onEdge?(dir, 0.5)
                 return
             }
             let targetX: CGFloat = dir > 0 ? -(w + 24) : (w + 24)
@@ -342,9 +339,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 self.cleanupDragViews()
             })
         } else {
-            if dragIsEdge {
-                onEdgeRevert?(dir)
-            } else {
+            if !dragIsEdge {
                 wv.evaluateJavaScript("window.Reader && window.Reader.revertTurn(\(dir));", completionHandler: nil)
             }
             UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
