@@ -263,15 +263,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 26, y: 0)
         }
         if !isEdge {
-            wv.alpha = 0
-            wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();") { [weak wv] _, _ in
-                DispatchQueue.main.async {
-                    guard let wv else { return }
-                    UIView.animate(withDuration: 0.08) {
-                        wv.alpha = 1
-                    }
-                }
-            }
+            wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
         }
     }
 
@@ -412,24 +404,24 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             return
         }
         wv.transform = CGAffineTransform(translationX: CGFloat(dir) * 26, y: 0)
-        wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();", completionHandler: nil)
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak wv] in
-            guard let wv else {
-                overlay.sheet.removeFromSuperview()
-                overlay.dim.removeFromSuperview()
-                return
+        wv.evaluateJavaScript("window.Reader && window.Reader.commitTurn();") { [weak wv] _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) {
+                guard let wv else {
+                    overlay.sheet.removeFromSuperview()
+                    overlay.dim.removeFromSuperview()
+                    return
+                }
+                let targetX: CGFloat = dir > 0 ? -(wv.bounds.width + 24) : (wv.bounds.width + 24)
+                UIView.animate(withDuration: 0.30, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                    overlay.sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
+                    wv.transform = .identity
+                    overlay.dim.alpha = 0
+                }, completion: { _ in
+                    wv.transform = .identity
+                    overlay.sheet.removeFromSuperview()
+                    overlay.dim.removeFromSuperview()
+                })
             }
-            let targetX: CGFloat = dir > 0 ? -(wv.bounds.width + 24) : (wv.bounds.width + 24)
-            UIView.animate(withDuration: 0.30, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
-                overlay.sheet.transform = CGAffineTransform(translationX: targetX, y: 0)
-                wv.transform = .identity
-                overlay.dim.alpha = 0
-            }, completion: { _ in
-                wv.transform = .identity
-                overlay.sheet.removeFromSuperview()
-                overlay.dim.removeFromSuperview()
-            })
         }
     }
 }
