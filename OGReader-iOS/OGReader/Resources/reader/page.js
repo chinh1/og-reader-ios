@@ -1403,11 +1403,12 @@
       if (Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 1.2 || currentSelection()) return;
       var dir = dx < 0 ? 1 : -1;
       var p = page + dir;
-      if (p < 0 || p > total - 1 || pendingTurn !== null) return;   /* chapter edges: the usual swipe */
+      var isEdge = (p < 0 && CFG.hasPrev) || (p > total - 1 && CFG.hasNext);
+      if ((!isEdge && (p < 0 || p > total - 1)) || pendingTurn !== null) return;
       dragTurn = dir;
-      pendingTurn = p;
+      pendingTurn = isEdge ? -1 : p;
       clearTimeout(turnTimer);
-      window.Oasis.dragStart(dir, sy / window.innerHeight, W());
+      window.Oasis.dragStart(dir, sy / window.innerHeight, W(), isEdge ? 1 : 0);
     }
     window.Oasis.dragMove(m.clientX, m.clientY);
   }, { passive: true });
@@ -1421,6 +1422,7 @@
     }
     if (dragTurn !== null) {
       dragTurn = null;
+      if (pendingTurn === -1) pendingTurn = null;
       window.Oasis.dragEnd(t.clientX - sx, (t.clientX - sx) / Math.max(1, Date.now() - st));
       return;
     }

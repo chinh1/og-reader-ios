@@ -921,12 +921,14 @@ struct EpubReaderView: View {
             guard let pkg else { return }
             if dir > 0 {
                 if spineIndex + 1 < pkg.spine.count {
+                    bridge.prepareChapterTransition(dir: dir)
                     loadChapter(spineIndex + 1, start: 0)
                 } else {
                     showToast("마지막 장입니다")
                 }
             } else {
                 if spineIndex > 0 {
+                    bridge.prepareChapterTransition(dir: dir)
                     loadChapter(spineIndex - 1, start: 1)
                 }
             }
