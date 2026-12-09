@@ -1368,7 +1368,7 @@
 
   /* taps and swipes */
   var sx = 0, sy = 0, st = 0;
-  var dragTurn = null;   /* a curl being dragged with the finger (the app draws it) */
+  var dragTurn = null, dragAxis = 'x';   /* a curl/cover being dragged with the finger */
   var slideDrag = false, slideStartScroll = 0;
   /* pictures open in the zoom viewer on a long press; a short tap on them pages / shows the bar like anywhere else */
   var pressTimer = null, pressOpened = false;
@@ -1416,15 +1416,25 @@
     }
     if (!paged || (turn !== 'curl' && turn !== 'cover') || !window.Oasis || !window.Oasis.dragStart) return;
     if (!dragTurn) {
-      if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy) * 1.15 || currentSelection()) return;
-      var dir = dx < 0 ? 1 : -1;
+      var horiz = Math.abs(dx) >= 6 && Math.abs(dx) >= Math.abs(dy) * 1.15;
+      var vert = Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx) * 1.15;
+      if ((!horiz && !vert) || currentSelection()) return;
+      dragAxis = vert ? 'y' : 'x';
+      var dir = (vert ? dy : dx) < 0 ? 1 : -1;
       var p = page + dir;
       var isEdge = (p < 0 && CFG.hasPrev) || (p > total - 1 && CFG.hasNext);
       if ((!isEdge && (p < 0 || p > total - 1)) || pendingTurn !== null) return;
       dragTurn = dir;
       pendingTurn = isEdge ? -1 : p;
       clearTimeout(turnTimer);
-      window.Oasis.dragStart(dir, sy / window.innerHeight, W(), isEdge ? 1 : 0, sx);
+      window.Oasis.dragStart(
+        dir,
+        sy / window.innerHeight,
+        vert ? (window.innerHeight || H()) : W(),
+        isEdge ? 1 : 0,
+        vert ? sy : sx,
+        vert ? 1 : 0
+      );
     }
     window.Oasis.dragMove(m.clientX, m.clientY);
   }, { passive: true });
@@ -1437,9 +1447,11 @@
       if (dragTurn === null) return;
     }
     if (dragTurn !== null) {
+      var delta = dragAxis === 'y' ? (t.clientY - sy) : (t.clientX - sx);
       dragTurn = null;
+      dragAxis = 'x';
       if (pendingTurn === -1) pendingTurn = null;
-      window.Oasis.dragEnd(t.clientX - sx, (t.clientX - sx) / Math.max(1, Date.now() - st));
+      window.Oasis.dragEnd(delta, delta / Math.max(1, Date.now() - st));
       return;
     }
     var dx = t.clientX - sx, dy = t.clientY - sy;
@@ -1473,6 +1485,10 @@
     turnY = Math.max(0, Math.min(1, ((sy + t.clientY) / 2) / window.innerHeight));
     if (paged && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
       if (dx < 0) window.Reader.next(); else window.Reader.prev();
+      return;
+    }
+    if (paged && Math.abs(dy) > 45 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+      if (dy < 0) window.Reader.next(); else window.Reader.prev();
       return;
     }
     if (isTap) {

@@ -9,6 +9,7 @@ struct EpubReaderView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var book: BookEntity?
     @State private var pkg: EpubPackage?
@@ -173,6 +174,18 @@ struct EpubReaderView: View {
         .persistentSystemOverlays(AppSettings.shared.hideStatusBar && !showBars ? .hidden : .automatic)
         .onAppear { setupReader() }
         .onDisappear { cleanupReader() }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active, pkg != nil {
+                bridge.webView?.evaluateJavaScript("document.getElementById('content') ? 'ok' : ''") { res, err in
+                    DispatchQueue.main.async {
+                        let ok = (res as? String) == "ok" && err == nil
+                        if !ok {
+                            self.reloadCurrentChapter(start: self.chapterFraction)
+                        }
+                    }
+                }
+            }
+        }
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .menu: menuSheet
@@ -944,6 +957,9 @@ struct EpubReaderView: View {
         }
         bridge.onCopy = { _ in
             self.showToast("복사되었습니다")
+        }
+        bridge.onWebProcessTerminated = {
+            self.reloadCurrentChapter(start: self.chapterFraction)
         }
     }
 
