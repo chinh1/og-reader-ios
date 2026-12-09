@@ -175,7 +175,10 @@ struct EpubReaderView: View {
         .onAppear { setupReader() }
         .onDisappear { cleanupReader() }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .active, pkg != nil {
+            if newPhase != .active {
+                bridge.cancelActiveDrag()
+            } else if pkg != nil {
+                bridge.cancelActiveDrag()
                 bridge.webView?.evaluateJavaScript("document.getElementById('content') ? 'ok' : ''") { res, err in
                     DispatchQueue.main.async {
                         let ok = (res as? String) == "ok" && err == nil

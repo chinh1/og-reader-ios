@@ -70,6 +70,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     private var dragStartX: CGFloat?
     private var dragIsEdge: Bool = false
     private var dragVertical: Bool = false
+    private var dragEpoch: Int = 0
     private var dragSheet: UIView?
     private var dragDim: UIView?
     private var pendingEdgeOverlay: (sheet: UIView, dim: UIView, dir: Int)?
@@ -217,6 +218,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     }
 
     private func cleanupDragViews() {
+        dragEpoch += 1
         webView?.transform = .identity
         webView?.alpha = 1
         dragSheet?.removeFromSuperview()
@@ -227,6 +229,19 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         dragDir = 0
         dragIsEdge = false
         dragVertical = false
+    }
+
+    func cancelActiveDrag() {
+        let hadDrag = dragSheet != nil
+        let dir = dragDir
+        let wasEdge = dragIsEdge
+        cleanupDragViews()
+        pendingEdgeOverlay?.sheet.removeFromSuperview()
+        pendingEdgeOverlay?.dim.removeFromSuperview()
+        pendingEdgeOverlay = nil
+        if hadDrag && !wasEdge && dir != 0 {
+            webView?.evaluateJavaScript("window.Reader && window.Reader.revertTurn(\(dir));", completionHandler: nil)
+        }
     }
 
     func prepareChapterTransition(dir: Int) {
@@ -348,12 +363,14 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             return
         }
 
+        let epoch = dragEpoch
         let targetOffset: CGFloat = dir > 0 ? -(w + 24) : (w + 24)
         if commit {
             if dragIsEdge {
                 pendingEdgeOverlay?.sheet.removeFromSuperview()
                 pendingEdgeOverlay?.dim.removeFromSuperview()
                 pendingEdgeOverlay = (sheet, dim, dir)
+                dragEpoch += 1
                 dragSheet = nil
                 dragDim = nil
                 dragStartX = nil
@@ -372,7 +389,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 wv.transform = .identity
                 dim.alpha = 0
             }, completion: { _ in
-                self.cleanupDragViews()
+                if self.dragEpoch == epoch { self.cleanupDragViews() }
             })
         } else {
             let wasEdge = dragIsEdge
@@ -381,10 +398,11 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 wv.transform = self.makeDragTransform(CGFloat(dir) * 26, vertical: vertical)
                 dim.alpha = 1
             }, completion: { _ in
+                guard self.dragEpoch == epoch else { return }
                 if !wasEdge {
                     wv.evaluateJavaScript("window.Reader && window.Reader.revertTurn(\(dir));") { _, _ in
                         DispatchQueue.main.async {
-                            self.cleanupDragViews()
+                            if self.dragEpoch == epoch { self.cleanupDragViews() }
                         }
                     }
                 } else {

@@ -1416,8 +1416,10 @@
     }
     if (!paged || (turn !== 'curl' && turn !== 'cover') || !window.Oasis || !window.Oasis.dragStart) return;
     if (!dragTurn) {
+      var vh = window.innerHeight || H();
+      if (sy > vh - 32) return;
       var horiz = Math.abs(dx) >= 6 && Math.abs(dx) >= Math.abs(dy) * 1.15;
-      var vert = Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx) * 1.15;
+      var vert = sy >= 36 && sy <= vh - 48 && Math.abs(dy) >= 6 && Math.abs(dy) >= Math.abs(dx) * 1.15;
       if ((!horiz && !vert) || currentSelection()) return;
       dragAxis = vert ? 'y' : 'x';
       var dir = (vert ? dy : dx) < 0 ? 1 : -1;
@@ -1487,7 +1489,7 @@
       if (dx < 0) window.Reader.next(); else window.Reader.prev();
       return;
     }
-    if (paged && Math.abs(dy) > 45 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+    if (paged && Math.abs(dy) > 45 && Math.abs(dy) > Math.abs(dx) * 1.3 && sy >= 36 && sy <= (window.innerHeight || H()) - 48) {
       if (dy < 0) window.Reader.next(); else window.Reader.prev();
       return;
     }
@@ -1498,6 +1500,22 @@
       else bridge.tap();
     }
   });
+  function cancelActiveTouch() {
+    clearTimeout(pressTimer);
+    pressOpened = false;
+    if (dragTurn !== null) {
+      dragTurn = null;
+      dragAxis = 'x';
+      if (pendingTurn === -1) pendingTurn = null;
+      if (window.Oasis && window.Oasis.dragEnd) window.Oasis.dragEnd(0, 0);
+    }
+    if (slideDrag) {
+      slideDrag = false;
+      slideTo(page * W());
+    }
+  }
+  document.addEventListener('touchcancel', cancelActiveTouch);
+  window.addEventListener('blur', cancelActiveTouch);
 
   /* 102: a mouse. The WebView gives a mouse no touch events, only pointer/mouse ones, so a click
      is judged here with the same zones as a finger tap (edges 30% turn, middle or top strip bring
