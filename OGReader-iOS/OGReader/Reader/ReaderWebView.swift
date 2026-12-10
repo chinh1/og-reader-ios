@@ -5,6 +5,25 @@ import UIKit
 import UniformTypeIdentifiers
 import WebKit
 
+final class ReaderWKWebView: WKWebView {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        false
+    }
+
+    @available(iOS 16.0, *)
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        builder.remove(menu: .standardEdit)
+        builder.remove(menu: .lookup)
+        builder.remove(menu: .share)
+        builder.remove(menu: .replace)
+        builder.remove(menu: .textStyle)
+        builder.remove(menu: .format)
+        builder.remove(menu: .spelling)
+        builder.remove(menu: .speech)
+    }
+}
+
 final class OGAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     private let ioQueue = DispatchQueue(label: "og.asset.scheme", qos: .userInitiated, attributes: .concurrent)
     private let lock = NSLock()
@@ -138,7 +157,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         config.userContentController.add(self, name: "oasis")
         config.allowsInlineMediaPlayback = true
 
-        let wv = WKWebView(frame: containerView?.bounds ?? .zero, configuration: config)
+        let wv = ReaderWKWebView(frame: containerView?.bounds ?? .zero, configuration: config)
         wv.isOpaque = false
         wv.backgroundColor = .clear
         wv.scrollView.backgroundColor = .clear

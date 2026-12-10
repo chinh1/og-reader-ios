@@ -400,7 +400,7 @@
   copyBtn.addEventListener('click', function (e) {
     e.preventDefault();
     keepOnPage();
-    var s = noteSelection() || currentSelection();
+    var s = noteSelection() || currentSelection() || cachedSel;
     if (!s) return;
     var t = s.text.trim();
     window.getSelection().removeAllRanges();
@@ -415,7 +415,7 @@
   openBtn.style.display = 'none';
   openBtn.addEventListener('click', function (e) {
     e.preventDefault();
-    var s = noteSelection() || currentSelection();
+    var s = noteSelection() || currentSelection() || cachedSel;
     var u = s ? looseUrl(s.text) : null;
     window.getSelection().removeAllRanges();
     bar.style.display = 'none';
@@ -541,7 +541,7 @@
     lookBtn.style.display = ending ? 'none' : '';
     startBtn.style.display = (note || ending || ro) ? 'none' : '';
     allBtn.style.display = (note || ending) ? 'none' : '';
-    copyBtn.style.display = (note || ro) ? '' : 'none';
+    copyBtn.style.display = ending ? 'none' : '';
     openBtn.style.display = note && looseUrl(note.text) ? '' : 'none';
     if (ending) { fromLbl.textContent = startLabel() + '부터'; setStrip(false); }
     /* away from the end that is being moved (112: a drag that meets the bar flashes). A selection
@@ -555,9 +555,8 @@
     bar.style.display = 'flex';
     var bw = bar.offsetWidth, bh = bar.offsetHeight;
     var x = Math.max(8, Math.min(W() - bw - 8, rect.left + rect.width / 2 - bw / 2));
-    /* iOS shows its native selection callout above the selection, so place #hlbar below by default */
-    var y = all.bottom + 24;
-    if (y + bh + 12 > window.innerHeight) y = Math.max(8, rect.top - bh - 18);
+    var y = rect.top - bh - 16;
+    if (up || y < 8) y = Math.min(window.innerHeight - bh - 8, all.bottom + 24);
     bar.style.left = x + 'px';
     bar.style.top = y + 'px';
   }

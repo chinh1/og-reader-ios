@@ -306,7 +306,8 @@ struct EpubReaderView: View {
         }
         .foregroundStyle(resolvedTheme.fgColor)
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.top, 12 + windowSafeInsets.top)
+        .padding(.bottom, 12)
         .background(resolvedTheme.bgColor.opacity(0.95))
         .overlay(alignment: .bottom) {
             Divider().background(resolvedTheme.ruleColor)
@@ -362,7 +363,8 @@ struct EpubReaderView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.top, 12)
+        .padding(.bottom, max(12, windowSafeInsets.bottom + 4))
         .background(resolvedTheme.bgColor.opacity(0.95))
         .overlay(alignment: .top) {
             Divider().background(resolvedTheme.ruleColor)
@@ -1174,6 +1176,13 @@ struct EpubReaderView: View {
         loadToken = UUID().uuidString
         saveCurrentPlace()
         preloadAdjacentChapters(for: index)
+    }
+
+    private var windowSafeInsets: UIEdgeInsets {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?.safeAreaInsets ?? .zero
     }
 
     private var currentPadTop: Int {

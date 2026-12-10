@@ -6,6 +6,7 @@ struct OGReaderApp: App {
     @State private var openingBook: BookEntity?
     @State private var presentedBook: BookEntity?
     @State private var readerExpanded = false
+    @State private var readerVisible = false
     @State private var showAudioPlayer = false
     @State private var openAlertMessage: String?
     @State private var didAutoResume = false
@@ -104,10 +105,14 @@ struct OGReaderApp: App {
                     EpubReaderView(bookId: book.id, onClose: closePresentedReader)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: readerExpanded ? 0 : 38, style: .continuous))
-            .shadow(color: .black.opacity(readerExpanded ? 0 : 0.25), radius: 22, y: 10)
-            .scaleEffect(readerExpanded ? 1.0 : 0.78)
-            .opacity(readerExpanded ? 1.0 : 0.0)
+            .clipShape(RoundedRectangle(cornerRadius: readerExpanded ? 0 : 36, style: .continuous))
+            .shadow(color: .black.opacity(readerExpanded ? 0 : 0.28), radius: 24, y: 12)
+            .scaleEffect(readerExpanded ? 1.0 : 0.34)
+            .offset(y: readerExpanded ? 0 : 64)
+            .opacity(readerVisible ? 1.0 : 0.0)
+            .ignoresSafeArea()
+            .animation(.spring(response: 0.40, dampingFraction: 0.86), value: readerExpanded)
+            .animation(.easeOut(duration: 0.14), value: readerVisible)
         }
     }
 
@@ -141,6 +146,7 @@ struct OGReaderApp: App {
         if presentedBook?.id == book.id && readerExpanded { return }
         presentedBook = book
         readerExpanded = false
+        readerVisible = true
         DispatchQueue.main.async {
             withAnimation(.spring(response: 0.40, dampingFraction: 0.88)) {
                 readerExpanded = true
@@ -149,10 +155,17 @@ struct OGReaderApp: App {
     }
 
     private func closePresentedReader() {
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.90)) {
+        withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
             readerExpanded = false
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+            if !readerExpanded {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    readerVisible = false
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) {
             if !readerExpanded {
                 presentedBook = nil
                 openingBook = nil

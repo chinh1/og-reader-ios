@@ -217,7 +217,9 @@ struct ComicPdfReaderView: View {
             }
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 16).padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .padding(.top, 12 + windowSafeInsets.top)
+        .padding(.bottom, 12)
         .background(Color.black.opacity(0.82))
     }
 
@@ -241,8 +243,17 @@ struct ComicPdfReaderView: View {
             )
             .tint(.white)
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, max(12, windowSafeInsets.bottom + 4))
         .background(Color.black.opacity(0.82))
+    }
+
+    private var windowSafeInsets: UIEdgeInsets {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap { $0.windows }
+            .first(where: { $0.isKeyWindow })?.safeAreaInsets ?? .zero
     }
 
     private var aaSheet: some View {
