@@ -976,21 +976,23 @@ struct EpubReaderView: View {
             if cleaned.count <= 30, !cleaned.contains("\n") {
                 if UIReferenceLibraryViewController.dictionaryHasDefinition(forTerm: cleaned) {
                     self.dictionaryTerm = cleaned
-                } else {
-                    let particles = ["에서", "으로", "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만"]
-                    var resolved = cleaned
-                    for p in particles where cleaned.count > p.count && cleaned.hasSuffix(p) {
-                        let stem = String(cleaned.dropLast(p.count))
-                        if UIReferenceLibraryViewController.dictionaryHasDefinition(forTerm: stem) {
-                            resolved = stem
-                            break
-                        }
-                    }
-                    self.dictionaryTerm = resolved
+                    return
                 }
-            } else {
-                self.lookupText = cleaned
+                let particles = ["에서", "으로", "하고", "했다", "하는", "하며", "이다", "였다", "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만", "고"]
+                for p in particles where cleaned.count > p.count && cleaned.hasSuffix(p) {
+                    let stem = String(cleaned.dropLast(p.count))
+                    if UIReferenceLibraryViewController.dictionaryHasDefinition(forTerm: stem) {
+                        self.dictionaryTerm = stem
+                        return
+                    }
+                    let haForm = stem + "하다"
+                    if UIReferenceLibraryViewController.dictionaryHasDefinition(forTerm: haForm) {
+                        self.dictionaryTerm = haForm
+                        return
+                    }
+                }
             }
+            self.lookupText = cleaned
         }
         bridge.onTranslate = { text in
             if #available(iOS 17.4, *) {
