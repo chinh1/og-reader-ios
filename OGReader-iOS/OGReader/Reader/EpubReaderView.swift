@@ -972,8 +972,22 @@ struct EpubReaderView: View {
         }
         bridge.onLookup = { text in
             let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleaned.isEmpty, UIReferenceLibraryViewController.dictionaryHasDefinition(forTerm: cleaned) {
-                self.dictionaryTerm = cleaned
+            guard !cleaned.isEmpty else { return }
+            if cleaned.count <= 30, !cleaned.contains("\n") {
+                if UIReferenceLibraryViewController.dictionaryHasDefinition(forTerm: cleaned) {
+                    self.dictionaryTerm = cleaned
+                } else {
+                    let particles = ["에서", "으로", "은", "는", "이", "가", "을", "를", "에", "로", "와", "과", "의", "도", "만"]
+                    var resolved = cleaned
+                    for p in particles where cleaned.count > p.count && cleaned.hasSuffix(p) {
+                        let stem = String(cleaned.dropLast(p.count))
+                        if UIReferenceLibraryViewController.dictionaryHasDefinition(forTerm: stem) {
+                            resolved = stem
+                            break
+                        }
+                    }
+                    self.dictionaryTerm = resolved
+                }
             } else {
                 self.lookupText = cleaned
             }
@@ -1449,13 +1463,13 @@ struct EpubReaderView: View {
 // MARK: - Supporting Views
 
 private struct LookupBox: Identifiable {
-    let id = UUID()
     let text: String
+    var id: String { text }
 }
 
 private struct ImageBox: Identifiable {
-    let id = UUID()
     let url: String
+    var id: String { url }
 }
 
 struct ReadAloudOverlayBar: View {
