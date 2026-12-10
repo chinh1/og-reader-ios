@@ -579,14 +579,28 @@
        upward (its focus is its start): below it, at the screen's bottom edge at the lowest. */
     var sel = window.getSelection(), g = sel.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
     var up = !!g && sel.focusNode === g.startContainer && sel.focusOffset === g.startOffset;
-    var rects = s.range.getClientRects();
-    var rect = rects.length ? rects[0] : s.range.getBoundingClientRect();
-    var all = s.range.getBoundingClientRect();
+    var rawRects = s.range.getClientRects(), visRects = [];
+    for (var ri = 0; ri < rawRects.length; ri++) {
+      var rr = rawRects[ri];
+      if (rr.width > 0.5 && rr.height > 0.5 && rr.right > 0 && rr.left < W()) visRects.push(rr);
+    }
+    var fallbackRect = s.range.getBoundingClientRect();
+    var rect = visRects.length ? visRects[0] : fallbackRect;
+    var topEdge = rect.top, bottomEdge = rect.bottom;
+    for (var vi = 1; vi < visRects.length; vi++) {
+      if (visRects[vi].top < topEdge) topEdge = visRects[vi].top;
+      if (visRects[vi].bottom > bottomEdge) bottomEdge = visRects[vi].bottom;
+    }
     bar.style.display = 'flex';
     var bw = bar.offsetWidth, bh = bar.offsetHeight;
+    var safeTop = Math.max(58, (typeof padTop === 'number' ? padTop - 4 : 58));
+    var safeBottom = window.innerHeight - 24;
     var x = Math.max(8, Math.min(W() - bw - 8, rect.left + rect.width / 2 - bw / 2));
-    var y = rect.top - bh - 16;
-    if (up || y < 8) y = Math.min(window.innerHeight - bh - 8, all.bottom + 24);
+    var y = topEdge - bh - 24;
+    if (up || y < safeTop) {
+      var belowY = bottomEdge + 24;
+      y = (belowY + bh <= safeBottom) ? belowY : Math.max(safeTop, Math.min(safeBottom - bh, belowY));
+    }
     bar.style.left = x + 'px';
     bar.style.top = y + 'px';
   }
