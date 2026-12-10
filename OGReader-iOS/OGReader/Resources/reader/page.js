@@ -792,7 +792,9 @@
   document.addEventListener('selectionchange', function () {
     if (ownSel) paintSelection();
     var s = window.getSelection();
-    document.documentElement.classList.toggle('selecting', !!s && !s.isCollapsed);
+    var hasSel = !!s && !s.isCollapsed;
+    document.documentElement.classList.toggle('selecting', hasSel);
+    if (bridge.selState) bridge.selState(hasSel ? 1 : 0);
     clearTimeout(selTimer);
     selTimer = setTimeout(showBar, 250);
   });
@@ -1077,6 +1079,7 @@
     },
     commitTurn: function () { commitTurn(); },
     cancelTurn: function () { clearTimeout(turnTimer); pendingTurn = null; },
+    stepTurn: function (d) { clearTimeout(turnTimer); pendingTurn = null; go(page + d, false); },
     revertTurn: function (d) { clearTimeout(turnTimer); if (pendingTurn !== null) { pendingTurn = null; } else { go(page - d, false); } },
     /* 104: back, full screen, closes only what lies on the page — a selection, else the note popup
        (a highlight's kept start stays: pages are being turned to find its end) */
@@ -1228,7 +1231,7 @@
   /* ── footnotes: a note reference opens a popup instead of jumping away ── */
   var pop = document.getElementById('notepop'), popBody = pop.querySelector('.nbody'), popHref = null;
   function popOpen() { return pop.style.display === 'block'; }
-  function closePop() { pop.style.display = 'none'; popHref = null; }
+  function closePop() { pop.style.display = 'none'; popHref = null; if (bridge.popState) bridge.popState(0); }
   document.getElementById('nclose').addEventListener('click', function (e) { e.preventDefault(); closePop(); });
   document.getElementById('ngo').addEventListener('click', function (e) {
     e.preventDefault(); var h = popHref; closePop(); if (h) followLink(h);
@@ -1334,6 +1337,7 @@
     pop.style.setProperty('max-height', Math.max(160, Math.min(vh * 0.6, vh - bottom - Math.max(72, padTop))) + 'px', 'important');
     pop.style.setProperty('height', 'auto', 'important');
     pop.style.display = 'block'; pop.scrollTop = 0;
+    if (bridge.popState) bridge.popState(1);
   }
   function tryNote(a, abs) {
     var hash = abs.indexOf('#') >= 0 ? decodeURIComponent(abs.slice(abs.indexOf('#') + 1)) : '';
@@ -1414,7 +1418,7 @@
       vp.scrollLeft = Math.max(0, Math.min(maxScroll, raw));
       return;
     }
-    if (!paged || (turn !== 'curl' && turn !== 'cover') || !window.Oasis || !window.Oasis.dragStart) return;
+    if (!paged || turn === 'curl' || turn === 'cover' || !window.Oasis || !window.Oasis.dragStart) return;
     if (!dragTurn) {
       var vh = window.innerHeight || H();
       if (sy > vh - 32) return;
@@ -1485,11 +1489,11 @@
     if (mark && isTap) { bridge.tapHighlight(mark.getAttribute('data-hl')); return; }
     if (target.closest && target.closest('a')) return;
     turnY = Math.max(0, Math.min(1, ((sy + t.clientY) / 2) / window.innerHeight));
-    if (paged && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    if (paged && turn !== 'cover' && turn !== 'curl' && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
       if (dx < 0) window.Reader.next(); else window.Reader.prev();
       return;
     }
-    if (paged && Math.abs(dy) > 45 && Math.abs(dy) > Math.abs(dx) * 1.3 && sy >= 36 && sy <= (window.innerHeight || H()) - 48) {
+    if (paged && turn !== 'cover' && turn !== 'curl' && Math.abs(dy) > 45 && Math.abs(dy) > Math.abs(dx) * 1.3 && sy >= 36 && sy <= (window.innerHeight || H()) - 48) {
       if (dy < 0) window.Reader.next(); else window.Reader.prev();
       return;
     }

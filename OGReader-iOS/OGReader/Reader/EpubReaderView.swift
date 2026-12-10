@@ -968,6 +968,13 @@ struct EpubReaderView: View {
 
     private func loadChapter(_ index: Int, start: Float) {
         guard let pkg, index >= 0, index < pkg.spine.count else { return }
+        bridge.cancelActiveDrag()
+        bridge.pagedMode = (prefs.mode == .page)
+        bridge.turnStyle = prefs.turnStyle
+        bridge.hasPrevChapter = (index > 0)
+        bridge.hasNextChapter = (index + 1 < pkg.spine.count)
+        bridge.isSelectionActive = false
+        bridge.isPopupOpen = false
         spineIndex = index
         chapterFraction = start
         let item = pkg.spine[index]

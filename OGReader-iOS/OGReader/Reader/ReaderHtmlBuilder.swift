@@ -178,7 +178,9 @@ enum ReaderHtmlBuilder {
       ready: function() { this._post('ready', arguments); },
       cover: function() { this._post('cover', arguments); },
       copy: function() { this._post('copy', arguments); },
-      trMissing: function() { this._post('trMissing', arguments); }
+      trMissing: function() { this._post('trMissing', arguments); },
+      selState: function() { this._post('selState', arguments); },
+      popState: function() { this._post('popState', arguments); }
     };
     """
 
