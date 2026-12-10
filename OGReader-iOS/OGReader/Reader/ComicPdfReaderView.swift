@@ -22,8 +22,9 @@ struct ComicPdfReaderView: View {
     @State private var lastActive = Date()
     @State private var timer: Timer?
 
-    init(bookId: String) {
+    init(bookId: String, onClose: (() -> Void)? = nil) {
         self.bookId = bookId
+        self.onClose = onClose
         _prefs = State(initialValue: BookReaderPrefs(bookId: bookId))
     }
 
