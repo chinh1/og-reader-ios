@@ -39,6 +39,7 @@ struct EpubReaderView: View {
     @State private var showFontImporter = false
 
     @State private var lookupText: String?
+    @State private var dictionaryTerm: String?
     @State private var translateSelectionText: String = ""
     @State private var showSystemTranslate = false
     @State private var shareSelectionText: String?
@@ -213,6 +214,12 @@ struct EpubReaderView: View {
             set: { lookupText = $0?.text }
         )) { box in
             LookupSheetView(text: box.text)
+        }
+        .sheet(item: Binding(
+            get: { dictionaryTerm.map { LookupBox(text: $0) } },
+            set: { dictionaryTerm = $0?.text }
+        )) { box in
+            DictionarySheet(term: box.text)
         }
         .sheet(item: Binding(
             get: { shareSelectionText.map { LookupBox(text: $0) } },
@@ -964,7 +971,12 @@ struct EpubReaderView: View {
             }
         }
         bridge.onLookup = { text in
-            self.lookupText = text
+            let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleaned.isEmpty, UIReferenceLibraryViewController.dictionaryHasDefinition(forTerm: cleaned) {
+                self.dictionaryTerm = cleaned
+            } else {
+                self.lookupText = cleaned
+            }
         }
         bridge.onTranslate = { text in
             if #available(iOS 17.4, *) {
@@ -1506,6 +1518,16 @@ struct SelectionShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+struct DictionarySheet: UIViewControllerRepresentable {
+    let term: String
+
+    func makeUIViewController(context: Context) -> UIReferenceLibraryViewController {
+        UIReferenceLibraryViewController(term: term)
+    }
+
+    func updateUIViewController(_ uiViewController: UIReferenceLibraryViewController, context: Context) {}
 }
 
 struct LookupSheetView: View {

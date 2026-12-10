@@ -344,37 +344,6 @@
     btn.addEventListener('click', function (e) { e.preventDefault(); createFromSelection(c); });
     bar.appendChild(btn);
   });
-  /* look the selection up in a dictionary / translator (the app shows the choices) */
-  (function () {
-    var btn = document.createElement('button');
-    btn.className = 'look';
-    btn.textContent = '찾아보기';
-    btn.addEventListener('click', function (e) {
-      e.preventDefault();
-      keepOnPage();
-      var s = currentSelection() || noteSelection() || cachedSel;
-      if (!s) return;
-      var t = (inTr(s.range.commonAncestorContainer) ? s.text : origSelection(s.range, s.text)).trim();
-      window.getSelection().removeAllRanges();
-      bar.style.display = 'none';
-      if (bridge.lookup) bridge.lookup(t);
-    });
-    bar.appendChild(btn);
-  })();
-  /* 115: the whole page on screen (the scroll view: the screen), for 찾아보기 — a translator app
-     reads a page at a time. The selection just grows; the palette comes back with it. */
-  var allBtn = document.createElement('button');
-  allBtn.className = 'look';
-  allBtn.textContent = paged ? '쪽 전체' : '화면 전체';
-  allBtn.addEventListener('click', function (e) {
-    e.preventDefault();
-    var a = pageStart(false), z = pageEnd(false);
-    /* 116: facing 대역 takes the original's side; the translation's when only it runs onto this page */
-    if (pairspread && (!a || !z)) { a = pageStart(true); z = pageEnd(true); }
-    if (!a || !z || a.compareBoundaryPoints(Range.START_TO_START, z) >= 0) return;
-    window.getSelection().setBaseAndExtent(a.startContainer, a.startOffset, z.startContainer, z.startOffset);
-  });
-  bar.appendChild(allBtn);
   var startBtn = document.createElement('button');
   startBtn.className = 'start';
   startBtn.textContent = '여기서 시작';
@@ -392,23 +361,24 @@
     clearStart();
   });
   bar.appendChild(cancelBtn);
-  /* inside a footnote: copy and, for an address, open */
-  var copyBtn = document.createElement('button');
-  copyBtn.className = 'look';
-  copyBtn.textContent = '복사';
-  copyBtn.style.display = 'none';
-  copyBtn.addEventListener('click', function (e) {
+  var rowBreak = document.createElement('div');
+  rowBreak.className = 'hlbreak';
+  bar.appendChild(rowBreak);
+  /* look the selection up in Apple dictionary / web lookup */
+  var lookBtn = document.createElement('button');
+  lookBtn.className = 'look';
+  lookBtn.textContent = '사전';
+  lookBtn.addEventListener('click', function (e) {
     e.preventDefault();
     keepOnPage();
-    var s = noteSelection() || currentSelection() || cachedSel;
+    var s = currentSelection() || noteSelection() || cachedSel;
     if (!s) return;
-    var t = s.text.trim();
+    var t = (inTr(s.range.commonAncestorContainer) ? s.text : origSelection(s.range, s.text)).trim();
     window.getSelection().removeAllRanges();
     bar.style.display = 'none';
-    if (bridge.copy) bridge.copy(t);
-    else if (navigator.clipboard) navigator.clipboard.writeText(t).catch(noop);
+    if (bridge.lookup) bridge.lookup(t);
   });
-  bar.appendChild(copyBtn);
+  bar.appendChild(lookBtn);
   var trBtn = document.createElement('button');
   trBtn.className = 'look';
   trBtn.textContent = '번역';
@@ -437,6 +407,36 @@
     if (bridge.share) bridge.share(t);
   });
   bar.appendChild(shareBtn);
+  /* 115: the whole page on screen (the scroll view: the screen) */
+  var allBtn = document.createElement('button');
+  allBtn.className = 'look';
+  allBtn.textContent = paged ? '쪽 전체' : '화면 전체';
+  allBtn.addEventListener('click', function (e) {
+    e.preventDefault();
+    var a = pageStart(false), z = pageEnd(false);
+    /* 116: facing 대역 takes the original's side; the translation's when only it runs onto this page */
+    if (pairspread && (!a || !z)) { a = pageStart(true); z = pageEnd(true); }
+    if (!a || !z || a.compareBoundaryPoints(Range.START_TO_START, z) >= 0) return;
+    window.getSelection().setBaseAndExtent(a.startContainer, a.startOffset, z.startContainer, z.startOffset);
+  });
+  bar.appendChild(allBtn);
+  var copyBtn = document.createElement('button');
+  copyBtn.className = 'look';
+  copyBtn.textContent = '복사';
+  copyBtn.style.display = 'none';
+  copyBtn.addEventListener('click', function (e) {
+    e.preventDefault();
+    keepOnPage();
+    var s = noteSelection() || currentSelection() || cachedSel;
+    if (!s) return;
+    var t = s.text.trim();
+    window.getSelection().removeAllRanges();
+    bar.style.display = 'none';
+    if (bridge.copy) bridge.copy(t);
+    else if (navigator.clipboard) navigator.clipboard.writeText(t).catch(noop);
+  });
+  bar.appendChild(copyBtn);
+  /* inside a footnote: for an address, open */
   var openBtn = document.createElement('button');
   openBtn.className = 'start';
   openBtn.textContent = '열기';
@@ -450,7 +450,6 @@
     if (u) bridge.link(u);
   });
   bar.appendChild(openBtn);
-  var lookBtn = bar.querySelector('button.look');
   bar.style.display = 'none';
 
   function currentSelection() {
@@ -569,6 +568,7 @@
     lookBtn.style.display = ending ? 'none' : '';
     startBtn.style.display = (note || ending || ro) ? 'none' : '';
     allBtn.style.display = (note || ending) ? 'none' : '';
+    rowBreak.style.display = ending ? 'none' : '';
     copyBtn.style.display = ending ? 'none' : '';
     trBtn.style.display = ending ? 'none' : '';
     shareBtn.style.display = ending ? 'none' : '';

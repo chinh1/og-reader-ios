@@ -190,6 +190,9 @@ html:not(.paged) #book { position: relative; isolation: isolate; }
   width: 24px; height: 24px; border-radius: 50%;
   background: rgba(128, 128, 128, 0.14); color: var(--fg); font: 600 13px/24px -apple-system, sans-serif; border: 0;
 }
+#hlbar .hlbreak {
+  flex-basis: 100%; height: 0;
+}
 #hlstart {
   position: fixed; z-index: 6; display: none; width: 3px; border-radius: 2px;
   background: var(--accent); pointer-events: none;
