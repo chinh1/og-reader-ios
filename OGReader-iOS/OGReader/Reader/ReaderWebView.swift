@@ -6,6 +6,10 @@ import UniformTypeIdentifiers
 import WebKit
 
 final class OGAssetSchemeHandler: NSObject, WKURLSchemeHandler {
+    private let ioQueue = DispatchQueue(label: "og.asset.scheme", qos: .userInitiated, attributes: .concurrent)
+    private let lock = NSLock()
+    private var stopped: Set<ObjectIdentifier> = []
+
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         guard let url = urlSchemeTask.request.url else {
             urlSchemeTask.didFailWithError(URLError(.badURL))
@@ -23,22 +27,41 @@ final class OGAssetSchemeHandler: NSObject, WKURLSchemeHandler {
             fileURL = nil
         }
 
-        guard let target = fileURL, FileManager.default.fileExists(atPath: target.path),
-              let data = try? Data(contentsOf: target) else {
-            let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
-            urlSchemeTask.didReceive(resp)
-            urlSchemeTask.didFinish()
-            return
-        }
+        let taskKey = ObjectIdentifier(urlSchemeTask as AnyObject)
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            let loadedData: Data? = fileURL.flatMap { target in
+                guard FileManager.default.fileExists(atPath: target.path) else { return nil }
+                return try? Data(contentsOf: target)
+            }
+            let mime = fileURL.map { self.mimeType(for: $0.pathExtension.lowercased()) } ?? "application/octet-stream"
 
-        let mime = mimeType(for: target.pathExtension.lowercased())
-        let resp = URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: mime.hasPrefix("text/") ? "utf-8" : nil)
-        urlSchemeTask.didReceive(resp)
-        urlSchemeTask.didReceive(data)
-        urlSchemeTask.didFinish()
+            DispatchQueue.main.async {
+                self.lock.lock()
+                let isStopped = self.stopped.remove(taskKey) != nil
+                self.lock.unlock()
+                guard !isStopped else { return }
+
+                guard let data = loadedData else {
+                    let resp = HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    urlSchemeTask.didReceive(resp)
+                    urlSchemeTask.didFinish()
+                    return
+                }
+                let resp = URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: mime.hasPrefix("text/") ? "utf-8" : nil)
+                urlSchemeTask.didReceive(resp)
+                urlSchemeTask.didReceive(data)
+                urlSchemeTask.didFinish()
+            }
+        }
     }
 
-    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        let taskKey = ObjectIdentifier(urlSchemeTask as AnyObject)
+        lock.lock()
+        stopped.insert(taskKey)
+        lock.unlock()
+    }
 
     private func mimeType(for ext: String) -> String {
         switch ext {

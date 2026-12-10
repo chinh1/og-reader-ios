@@ -415,12 +415,16 @@ struct EpubReaderView: View {
                 .font(.subheadline)
                 Toggle("상태바 숨기기 (전체 화면)", isOn: Binding(
                     get: { AppSettings.shared.hideStatusBar },
-                    set: { AppSettings.shared.hideStatusBar = $0; reloadCurrentChapter(start: chapterFraction) }
+                    set: { AppSettings.shared.hideStatusBar = $0; applyLiveInsets() }
                 ))
                 .font(.subheadline)
                 Toggle("상단 목차 제목 표시", isOn: Binding(
                     get: { AppSettings.shared.showHead },
-                    set: { AppSettings.shared.showHead = $0; reloadCurrentChapter(start: chapterFraction) }
+                    set: {
+                        AppSettings.shared.showHead = $0
+                        bridge.eval("window.Reader && window.Reader.setHead(\($0 ? "true" : "false"));")
+                        applyLiveInsets()
+                    }
                 ))
                 .font(.subheadline)
             } else if aaTab == 1 {
@@ -429,7 +433,14 @@ struct EpubReaderView: View {
                     Spacer()
                     Picker("", selection: Binding(
                         get: { prefs.fontId },
-                        set: { prefs.fontId = $0; reloadCurrentChapter(start: chapterFraction) }
+                        set: {
+                            prefs.fontId = $0
+                            let opt = FontManager.shared.option(for: $0)
+                            let href = FontManager.shared.cssHref(for: $0)
+                            let famJS = opt.cssFamily.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+                            let hrefJS = href.map { "'\($0.replacingOccurrences(of: "'", with: "\\'"))'" } ?? "null"
+                            bridge.eval("window.Reader && window.Reader.setFontFamily('\(famJS)', \(hrefJS));")
+                        }
                     )) {
                         ForEach(FontManager.shared.all) { f in
                             Text(f.label).tag(f.id)
@@ -446,7 +457,7 @@ struct EpubReaderView: View {
                     Spacer()
                     Stepper("", value: Binding(
                         get: { prefs.fontPx },
-                        set: { prefs.fontPx = $0; reloadCurrentChapter(start: chapterFraction) }
+                        set: { prefs.fontPx = $0; bridge.eval("window.Reader && window.Reader.setFont(\($0));") }
                     ), in: 12...34)
                     .labelsHidden()
                 }
@@ -455,7 +466,7 @@ struct EpubReaderView: View {
                     Spacer()
                     Stepper("", value: Binding(
                         get: { prefs.lineHeight },
-                        set: { prefs.lineHeight = $0; reloadCurrentChapter(start: chapterFraction) }
+                        set: { prefs.lineHeight = $0; bridge.eval("window.Reader && window.Reader.setLineHeight(\(String(format: "%.1f", Float($0) / 10.0)));") }
                     ), in: 13...24)
                     .labelsHidden()
                 }
@@ -471,7 +482,11 @@ struct EpubReaderView: View {
             } else {
                 Picker("보기 방식", selection: Binding(
                     get: { prefs.mode },
-                    set: { prefs.mode = $0; reloadCurrentChapter(start: chapterFraction) }
+                    set: {
+                        prefs.mode = $0
+                        bridge.pagedMode = ($0 == .page)
+                        bridge.eval("window.Reader && window.Reader.setView('\($0 == .page ? "page" : "scroll")');")
+                    }
                 )) {
                     ForEach(ReaderMode.allCases, id: \.self) { m in
                         Text(m.label).tag(m)
@@ -496,7 +511,7 @@ struct EpubReaderView: View {
                     Spacer()
                     Stepper("", value: Binding(
                         get: { prefs.marginH },
-                        set: { prefs.marginH = $0; reloadCurrentChapter(start: chapterFraction) }
+                        set: { prefs.marginH = $0; applyLiveInsets() }
                     ), in: 8...56, step: 4)
                     .labelsHidden()
                 }
@@ -506,7 +521,7 @@ struct EpubReaderView: View {
                     Spacer()
                     Stepper("", value: Binding(
                         get: { prefs.marginV },
-                        set: { prefs.marginV = $0; reloadCurrentChapter(start: chapterFraction) }
+                        set: { prefs.marginV = $0; applyLiveInsets() }
                     ), in: 0...48, step: 4)
                     .labelsHidden()
                 }
@@ -1002,12 +1017,8 @@ struct EpubReaderView: View {
             lineHeight: Float(prefs.lineHeight) / 10.0,
             start: start,
             anchor: anchorId,
-            padTop: {
-                let head = AppSettings.shared.showHead
-                let base = head ? 80 : 62
-                return base + prefs.marginV
-            }(),
-            padBottom: max(28, 20 + prefs.marginV),
+            padTop: currentPadTop,
+            padBottom: currentPadBottom,
             padLeft: prefs.marginH,
             padRight: prefs.marginH,
             turn: prefs.turnStyle.rawValue,
@@ -1048,18 +1059,39 @@ struct EpubReaderView: View {
         saveCurrentPlace()
     }
 
+    private var currentPadTop: Int {
+        let head = AppSettings.shared.showHead
+        let base = head ? 80 : 62
+        return base + prefs.marginV
+    }
+
+    private var currentPadBottom: Int {
+        max(28, 20 + prefs.marginV)
+    }
+
+    private func applyLiveInsets() {
+        bridge.eval("window.Reader && window.Reader.setInsets(\(currentPadTop), \(currentPadBottom), \(prefs.marginH), \(prefs.marginH));")
+    }
+
     private func reloadCurrentChapter(start: Float) {
         loadChapter(spineIndex, start: start)
     }
 
+    private static let saveQueue = DispatchQueue(label: "og.reader.savepos", qos: .utility)
+
     private func saveCurrentPlace(atEnd: Bool = false) {
         guard let pkg else { return }
-        let overall = pkg.overall(index: spineIndex, fraction: chapterFraction)
-        AppDatabase.shared.savePosition(bookId: bookId, spineIndex: spineIndex, fraction: chapterFraction, progress: overall)
-        if atEnd && spineIndex + 1 == pkg.spine.count {
-            AppDatabase.shared.setFinished(bookId: bookId, finishedAt: Int64(Date().timeIntervalSince1970 * 1000))
+        let idx = spineIndex
+        let frac = chapterFraction
+        let overall = pkg.overall(index: idx, fraction: frac)
+        let id = bookId
+        let isLast = atEnd && idx + 1 == pkg.spine.count
+        Self.saveQueue.async {
+            AppDatabase.shared.savePosition(bookId: id, spineIndex: idx, fraction: frac, progress: overall)
+            if isLast {
+                AppDatabase.shared.setFinished(bookId: id, finishedAt: Int64(Date().timeIntervalSince1970 * 1000))
+            }
         }
-        book = AppDatabase.shared.getBook(bookId)
     }
 
     private func jumpToOverallFraction(_ pct: Float) {
