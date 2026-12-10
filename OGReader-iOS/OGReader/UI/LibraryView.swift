@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct LibraryView: View {
     @Binding var openingBook: BookEntity?
     @Binding var showAudioPlayer: Bool
+    var readerNamespace: Namespace.ID? = nil
     var onGoServers: (() -> Void)? = nil
 
     private let db = AppDatabase.shared
@@ -136,6 +137,7 @@ struct LibraryView: View {
                                     selecting: selecting,
                                     aheadPct: KoSyncService.shared.aheadByBookId[book.id]
                                 )
+                                .modifier(ZoomSourceModifier(id: book.id, namespace: readerNamespace))
                                 .onTapGesture { handleBookTap(book) }
                                 .onLongPressGesture {
                                     selecting = true
@@ -163,6 +165,7 @@ struct LibraryView: View {
                                 selecting: selecting,
                                 aheadPct: KoSyncService.shared.aheadByBookId[book.id]
                             )
+                            .modifier(ZoomSourceModifier(id: book.id, namespace: readerNamespace))
                             .listRowBackground(shelfBg)
                             .contentShape(Rectangle())
                             .onTapGesture { handleBookTap(book) }
@@ -732,6 +735,20 @@ struct BookCoverView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct ZoomSourceModifier: ViewModifier {
+    let id: String
+    let namespace: Namespace.ID?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), let namespace {
+            content.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            content
         }
     }
 }

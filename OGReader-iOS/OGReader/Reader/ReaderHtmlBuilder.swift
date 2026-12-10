@@ -175,6 +175,8 @@ enum ReaderHtmlBuilder {
       dragMove: function() { this._post('dragMove', arguments); },
       dragEnd: function() { this._post('dragEnd', arguments); },
       lookup: function() { this._post('lookup', arguments); },
+      translate: function() { this._post('translate', arguments); },
+      share: function() { this._post('share', arguments); },
       ready: function() { this._post('ready', arguments); },
       cover: function() { this._post('cover', arguments); },
       copy: function() { this._post('copy', arguments); },

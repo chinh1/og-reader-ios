@@ -2,11 +2,9 @@ import SwiftUI
 
 @main
 struct OGReaderApp: App {
+    @Namespace private var readerNamespace
     @State private var selectedTab = 0
     @State private var openingBook: BookEntity?
-    @State private var presentedBook: BookEntity?
-    @State private var readerExpanded = false
-    @State private var readerVisible = false
     @State private var showAudioPlayer = false
     @State private var openAlertMessage: String?
     @State private var didAutoResume = false
@@ -29,17 +27,10 @@ struct OGReaderApp: App {
                 }
                 .padding(.bottom, 49)
             }
-
-            if let book = presentedBook {
-                readerOverlay(for: book)
-                    .zIndex(50)
-            }
         }
         .preferredColorScheme(settings.themeMode.preferredColorScheme)
-        .onChange(of: openingBook?.id) { _, _ in
-            if let book = openingBook {
-                presentReader(book)
-            }
+        .fullScreenCover(item: $openingBook) { book in
+            readerDestination(for: book)
         }
         .fullScreenCover(isPresented: $showAudioPlayer) {
             AudioPlayerScreen()
@@ -64,6 +55,7 @@ struct OGReaderApp: App {
             LibraryView(
                 openingBook: $openingBook,
                 showAudioPlayer: $showAudioPlayer,
+                readerNamespace: readerNamespace,
                 onGoServers: { selectedTab = 1 }
             )
             .tabItem { Label("라이브러리", systemImage: "books.vertical") }
@@ -91,28 +83,18 @@ struct OGReaderApp: App {
     }
 
     @ViewBuilder
-    private func readerOverlay(for book: BookEntity) -> some View {
-        ZStack {
-            Color.black
-                .opacity(readerExpanded ? 0.28 : 0)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-
-            Group {
-                if book.isComic || book.isPdf {
-                    ComicPdfReaderView(bookId: book.id, onClose: closePresentedReader)
-                } else {
-                    EpubReaderView(bookId: book.id, onClose: closePresentedReader)
-                }
+    private func readerDestination(for book: BookEntity) -> some View {
+        let content = Group {
+            if book.isComic || book.isPdf {
+                ComicPdfReaderView(bookId: book.id)
+            } else {
+                EpubReaderView(bookId: book.id)
             }
-            .clipShape(RoundedRectangle(cornerRadius: readerExpanded ? 0 : 36, style: .continuous))
-            .shadow(color: .black.opacity(readerExpanded ? 0 : 0.28), radius: 24, y: 12)
-            .scaleEffect(readerExpanded ? 1.0 : 0.34)
-            .offset(y: readerExpanded ? 0 : 64)
-            .opacity(readerVisible ? 1.0 : 0.0)
-            .ignoresSafeArea()
-            .animation(.spring(response: 0.40, dampingFraction: 0.86), value: readerExpanded)
-            .animation(.easeOut(duration: 0.14), value: readerVisible)
+        }
+        if #available(iOS 18.0, *) {
+            content.navigationTransition(.zoom(sourceID: book.id, in: readerNamespace))
+        } else {
+            content
         }
     }
 
@@ -138,37 +120,6 @@ struct OGReaderApp: App {
            let b = AppDatabase.shared.getBook(lastId) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 if openingBook == nil { openingBook = b }
-            }
-        }
-    }
-
-    private func presentReader(_ book: BookEntity) {
-        if presentedBook?.id == book.id && readerExpanded { return }
-        presentedBook = book
-        readerExpanded = false
-        readerVisible = true
-        DispatchQueue.main.async {
-            withAnimation(.spring(response: 0.40, dampingFraction: 0.88)) {
-                readerExpanded = true
-            }
-        }
-    }
-
-    private func closePresentedReader() {
-        withAnimation(.spring(response: 0.40, dampingFraction: 0.86)) {
-            readerExpanded = false
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-            if !readerExpanded {
-                withAnimation(.easeOut(duration: 0.14)) {
-                    readerVisible = false
-                }
-            }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) {
-            if !readerExpanded {
-                presentedBook = nil
-                openingBook = nil
             }
         }
     }

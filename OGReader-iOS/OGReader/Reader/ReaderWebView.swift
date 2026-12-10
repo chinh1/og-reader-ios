@@ -143,6 +143,8 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     var onAddHighlight: ((String, String, String, String?) -> Void)?
     var onTapHighlight: ((String) -> Void)?
     var onLookup: ((String) -> Void)?
+    var onTranslate: ((String) -> Void)?
+    var onShare: ((String) -> Void)?
     var onOpenImage: ((String) -> Void)?
     var onEdge: ((Int, Float) -> Void)?
     var onChapterPromoted: ((Int, Int, Int) -> Void)?
@@ -278,6 +280,10 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 if let id = args.first as? String { self.onTapHighlight?(id) }
             case "lookup":
                 if let text = args.first as? String { self.onLookup?(text) }
+            case "translate":
+                if let text = args.first as? String { self.onTranslate?(text) }
+            case "share":
+                if let text = args.first as? String { self.onShare?(text) }
             case "openImage":
                 if let src = args.first as? String { self.onOpenImage?(src) }
             case "edge":

@@ -1,5 +1,8 @@
 import PDFKit
 import SwiftUI
+#if canImport(Translation)
+import Translation
+#endif
 import UIKit
 import UniformTypeIdentifiers
 
@@ -36,6 +39,9 @@ struct EpubReaderView: View {
     @State private var showFontImporter = false
 
     @State private var lookupText: String?
+    @State private var translateSelectionText: String = ""
+    @State private var showSystemTranslate = false
+    @State private var shareSelectionText: String?
     @State private var editingHighlight: HighlightEntity?
     @State private var viewingImageURL: String?
     @State private var toastMsg: String?
@@ -208,6 +214,13 @@ struct EpubReaderView: View {
         )) { box in
             LookupSheetView(text: box.text)
         }
+        .sheet(item: Binding(
+            get: { shareSelectionText.map { LookupBox(text: $0) } },
+            set: { shareSelectionText = $0?.text }
+        )) { box in
+            SelectionShareSheet(items: [box.text])
+        }
+        .modifier(SystemTranslateModifier(isPresented: $showSystemTranslate, text: translateSelectionText))
         .sheet(item: $editingHighlight) { hl in
             HighlightEditSheet(highlight: hl) { updated in
                 AppDatabase.shared.upsertHighlight(updated)
@@ -306,8 +319,7 @@ struct EpubReaderView: View {
         }
         .foregroundStyle(resolvedTheme.fgColor)
         .padding(.horizontal, 16)
-        .padding(.top, 12 + windowSafeInsets.top)
-        .padding(.bottom, 12)
+        .padding(.vertical, 12)
         .background(resolvedTheme.bgColor.opacity(0.95))
         .overlay(alignment: .bottom) {
             Divider().background(resolvedTheme.ruleColor)
@@ -363,8 +375,7 @@ struct EpubReaderView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, max(12, windowSafeInsets.bottom + 4))
+        .padding(.vertical, 12)
         .background(resolvedTheme.bgColor.opacity(0.95))
         .overlay(alignment: .top) {
             Divider().background(resolvedTheme.ruleColor)
@@ -955,6 +966,17 @@ struct EpubReaderView: View {
         bridge.onLookup = { text in
             self.lookupText = text
         }
+        bridge.onTranslate = { text in
+            if #available(iOS 17.4, *) {
+                self.translateSelectionText = text
+                self.showSystemTranslate = true
+            } else {
+                self.lookupText = text
+            }
+        }
+        bridge.onShare = { text in
+            self.shareSelectionText = text
+        }
         bridge.onOpenImage = { src in
             self.viewingImageURL = src
         }
@@ -1176,13 +1198,6 @@ struct EpubReaderView: View {
         loadToken = UUID().uuidString
         saveCurrentPlace()
         preloadAdjacentChapters(for: index)
-    }
-
-    private var windowSafeInsets: UIEdgeInsets {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap { $0.windows }
-            .first(where: { $0.isKeyWindow })?.safeAreaInsets ?? .zero
     }
 
     private var currentPadTop: Int {
@@ -1463,6 +1478,34 @@ struct ReadAloudOverlayBar: View {
         .overlay(Capsule().stroke(theme.ruleColor, lineWidth: 1))
         .shadow(radius: 6)
     }
+}
+
+struct SystemTranslateModifier: ViewModifier {
+    @Binding var isPresented: Bool
+    let text: String
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        #if canImport(Translation)
+        if #available(iOS 17.4, *) {
+            content.translationPresentation(isPresented: $isPresented, text: text)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+struct SelectionShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 struct LookupSheetView: View {

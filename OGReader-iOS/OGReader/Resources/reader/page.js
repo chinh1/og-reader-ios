@@ -409,6 +409,34 @@
     else if (navigator.clipboard) navigator.clipboard.writeText(t).catch(noop);
   });
   bar.appendChild(copyBtn);
+  var trBtn = document.createElement('button');
+  trBtn.className = 'look';
+  trBtn.textContent = '번역';
+  trBtn.addEventListener('click', function (e) {
+    e.preventDefault();
+    keepOnPage();
+    var s = noteSelection() || currentSelection() || cachedSel;
+    if (!s) return;
+    var t = (inTr(s.range.commonAncestorContainer) ? s.text : origSelection(s.range, s.text)).trim();
+    window.getSelection().removeAllRanges();
+    bar.style.display = 'none';
+    if (bridge.translate) bridge.translate(t);
+  });
+  bar.appendChild(trBtn);
+  var shareBtn = document.createElement('button');
+  shareBtn.className = 'look';
+  shareBtn.textContent = '공유';
+  shareBtn.addEventListener('click', function (e) {
+    e.preventDefault();
+    keepOnPage();
+    var s = noteSelection() || currentSelection() || cachedSel;
+    if (!s) return;
+    var t = (inTr(s.range.commonAncestorContainer) ? s.text : origSelection(s.range, s.text)).trim();
+    window.getSelection().removeAllRanges();
+    bar.style.display = 'none';
+    if (bridge.share) bridge.share(t);
+  });
+  bar.appendChild(shareBtn);
   var openBtn = document.createElement('button');
   openBtn.className = 'start';
   openBtn.textContent = '열기';
@@ -542,6 +570,8 @@
     startBtn.style.display = (note || ending || ro) ? 'none' : '';
     allBtn.style.display = (note || ending) ? 'none' : '';
     copyBtn.style.display = ending ? 'none' : '';
+    trBtn.style.display = ending ? 'none' : '';
+    shareBtn.style.display = ending ? 'none' : '';
     openBtn.style.display = note && looseUrl(note.text) ? '' : 'none';
     if (ending) { fromLbl.textContent = startLabel() + '부터'; setStrip(false); }
     /* away from the end that is being moved (112: a drag that meets the bar flashes). A selection
