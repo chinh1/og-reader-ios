@@ -388,12 +388,12 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             return false
         }
         let loc = pan.location(in: host)
-        if loc.y > host.bounds.height - 32 { return false }
+        if loc.y > host.bounds.height - 26 { return false }
         let v = pan.velocity(in: host)
         let t = pan.translation(in: host)
         let vec = (abs(v.x) + abs(v.y) > 0) ? v : t
-        let vertical = abs(vec.y) > abs(vec.x) * 1.15
-        if vertical && (loc.y < 36 || loc.y > host.bounds.height - 48) { return false }
+        let vertical = abs(vec.y) > abs(vec.x)
+        if vertical && (loc.y < 28 || loc.y > host.bounds.height - 28) { return false }
         let dir = (vertical ? vec.y : vec.x) < 0 ? 1 : -1
         return canTurn(dir: dir)
     }
@@ -405,7 +405,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             let v = pan.velocity(in: host)
             let t = pan.translation(in: host)
             let vec = (abs(v.x) + abs(v.y) > 0) ? v : t
-            let vertical = abs(vec.y) > abs(vec.x) * 1.15
+            let vertical = abs(vec.y) > abs(vec.x)
             let dir = (vertical ? vec.y : vec.x) < 0 ? 1 : -1
             let isEdge = (dir > 0 && currentPage >= totalPages) || (dir < 0 && currentPage <= 1)
             let len = vertical ? host.bounds.height : host.bounds.width
@@ -459,7 +459,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
             overlay.dim.backgroundColor = UIColor.black.withAlphaComponent(0.15)
             overlay.sheet.layer.shadowOpacity = 0.20
             overlay.sheet.layer.shadowRadius = 24
-            overlay.sheet.layer.shadowOffset = vertical ? CGSize(width: 0, height: 4) : CGSize(width: 4, height: 0)
+            overlay.sheet.layer.shadowOffset = vertical ? CGSize(width: 0, height: dir > 0 ? 6 : -6) : CGSize(width: dir > 0 ? 6 : -6, height: 0)
             dragSheet = overlay.sheet
             dragDim = overlay.dim
             dragUnderneathWV = targetUnderneath
@@ -547,7 +547,9 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
         let vertical = dragVertical
         let w = dragWidth > 0 ? dragWidth : max(1, vertical ? wv.bounds.height : wv.bounds.width)
         let dir = dragDir
-        let commit = !cancelled && (dir > 0 ? (delta < -w * 0.22 || velocityPtsPerSec < -320) : (delta > w * 0.22 || velocityPtsPerSec > 320))
+        let threshold = vertical ? min(w * 0.12, 95) : w * 0.22
+        let velThreshold: CGFloat = vertical ? 240 : 320
+        let commit = !cancelled && (dir > 0 ? (delta < -threshold || velocityPtsPerSec < -velThreshold) : (delta > threshold || velocityPtsPerSec > velThreshold))
 
         if turnStyle == .curl {
             if commit {
