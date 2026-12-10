@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct EpubReaderView: View {
     let bookId: String
     var onOpenNextVolume: ((BookEntity) -> Void)?
+    var onClose: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -69,9 +70,10 @@ struct EpubReaderView: View {
         var id: Int { hashValue }
     }
 
-    init(bookId: String, onOpenNextVolume: ((BookEntity) -> Void)? = nil) {
+    init(bookId: String, onOpenNextVolume: ((BookEntity) -> Void)? = nil, onClose: (() -> Void)? = nil) {
         self.bookId = bookId
         self.onOpenNextVolume = onOpenNextVolume
+        self.onClose = onClose
         _prefs = State(initialValue: BookReaderPrefs(bookId: bookId))
     }
 
@@ -230,7 +232,7 @@ struct EpubReaderView: View {
             Button {
                 AppSettings.shared.lastOpenBookId = nil
                 cleanupReader()
-                dismiss()
+                if let onClose { onClose() } else { dismiss() }
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.headline)
@@ -535,10 +537,14 @@ struct EpubReaderView: View {
             }
         }
         .padding(18)
-        .background(resolvedTheme.bgColor)
+        .background(resolvedTheme.bgColor.opacity(0.96))
         .foregroundStyle(resolvedTheme.fgColor)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(radius: 12)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(resolvedTheme.ruleColor.opacity(0.85), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(resolvedTheme.dark ? 0.42 : 0.16), radius: 18, y: 8)
         .padding()
         .sheet(isPresented: $showFontImporter) {
             FontDocumentPicker { urls in

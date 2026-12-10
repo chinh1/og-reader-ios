@@ -140,7 +140,7 @@ enum ChapterLoader {
 }
 
 enum ReaderHtmlBuilder {
-    static let highlightColors = ["#fff176", "#b9f6ca", "#ff8a80", "#82b1ff", "#e1bee7"]
+    static let highlightColors = ["#FFF08A", "#B8F2C6", "#FFB3AE", "#AED4FF", "#E2C4FF"]
 
     private static func loadResource(_ name: String, ext: String) -> String {
         if let url = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: "reader")

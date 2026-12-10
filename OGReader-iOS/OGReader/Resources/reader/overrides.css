@@ -125,12 +125,29 @@ html.paged.ownsel #content::selection, html.paged.ownsel #content ::selection { 
 /* 112: out of the way (and of the drag's point) while the selection is changing */
 html.selecting #hlbar, html.selecting #hlstrip { visibility: hidden; }
 #hlbar {
-  position: fixed; z-index: 13; display: none; gap: 8px; padding: 8px 12px;
-  border-radius: 22px; background: var(--fg); box-shadow: 0 4px 16px rgba(0,0,0,.25);
+  position: fixed; z-index: 13; display: none; gap: 9px; padding: 7px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  border: 0.5px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.16);
   align-items: center; justify-content: center; flex-wrap: wrap; box-sizing: border-box; max-width: calc(100vw - 16px);
 }
+html.dark #hlbar {
+  background: rgba(38, 38, 42, 0.92);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
 #hlbar button {
-  width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--bg); padding: 0;
+  width: 24px; height: 24px; border-radius: 50%; border: 1.5px solid rgba(0, 0, 0, 0.12); padding: 0;
+  transition: transform 0.12s ease;
+}
+html.dark #hlbar button {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+#hlbar button:active {
+  transform: scale(0.9);
 }
 /* footnote popup */
 #notepop {
@@ -160,16 +177,19 @@ html.selecting #hlbar, html.selecting #hlstrip { visibility: hidden; }
 #ttsbg div { position: absolute; background: rgba(200, 144, 46, 0.30); border-radius: 2px; }
 html:not(.paged) #book { position: relative; isolation: isolate; }
 #hlbar button.look {
-  width: auto; border-radius: 14px; padding: 0 10px; margin-left: 4px;
-  background: var(--bg); color: var(--fg); font: 600 13px/24px sans-serif; border: 0;
+  width: auto; height: 26px; border-radius: 999px; padding: 0 11px; margin-left: 2px;
+  background: rgba(128, 128, 128, 0.14); color: var(--fg); font: 600 12.5px/26px -apple-system, sans-serif; border: 0;
 }
 /* a highlight across pages: start button, "N쪽부터" label, cancel, the start mark and the strip */
 #hlbar button.start {
-  width: auto; border-radius: 14px; padding: 0 10px;
-  background: var(--accent); color: var(--bg); font: 700 13px/24px sans-serif; border: 0;
+  width: auto; height: 26px; border-radius: 999px; padding: 0 11px;
+  background: var(--accent); color: var(--bg); font: 600 12.5px/26px -apple-system, sans-serif; border: 0;
 }
-#hlbar .from { color: var(--bg); font: 700 12.5px/28px sans-serif; padding: 0 2px; white-space: nowrap; }
-#hlbar button.cancel { background: var(--bg); color: var(--fg); font: 700 15px/24px sans-serif; border: 0; }
+#hlbar .from { color: var(--fg); font: 600 12.5px/26px -apple-system, sans-serif; padding: 0 2px; white-space: nowrap; }
+#hlbar button.cancel {
+  width: 26px; height: 26px; border-radius: 50%;
+  background: rgba(128, 128, 128, 0.14); color: var(--fg); font: 600 14px/26px -apple-system, sans-serif; border: 0;
+}
 #hlstart {
   position: fixed; z-index: 6; display: none; width: 3px; border-radius: 2px;
   background: var(--accent); pointer-events: none;

@@ -593,55 +593,55 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
 
     var bgHex: UInt32 {
         switch self {
-        case .auto, .paper: return 0xF6EFE1
+        case .auto, .paper: return 0xF7F3EB
         case .white, .eink: return 0xFFFFFF
-        case .sepia: return 0xEEDDBB
-        case .gray: return 0xE4E4E1
-        case .green: return 0xDCE8D5
-        case .pink: return 0xF8E8EA
-        case .night: return 0x1B2420
-        case .navy: return 0x141C2B
+        case .sepia: return 0xF2E7D3
+        case .gray: return 0xECECE8
+        case .green: return 0xDFEBDA
+        case .pink: return 0xF9EBED
+        case .night: return 0x1C1E21
+        case .navy: return 0x161D2A
         case .black: return 0x000000
         }
     }
 
     var fgHex: UInt32 {
         switch self {
-        case .auto, .paper: return 0x2B2620
-        case .white: return 0x1E1E1E
-        case .sepia: return 0x4A3A26
-        case .gray: return 0x262626
-        case .green: return 0x223020
-        case .pink: return 0x3A2428
-        case .night: return 0xD6DDD6
-        case .navy: return 0xC9D3E0
-        case .black: return 0xBDBDBD
+        case .auto, .paper: return 0x26211B
+        case .white: return 0x1D1D1F
+        case .sepia: return 0x3D2E1E
+        case .gray: return 0x262624
+        case .green: return 0x212E1F
+        case .pink: return 0x382226
+        case .night: return 0xD8DADF
+        case .navy: return 0xCFD8E3
+        case .black: return 0xC6C6C8
         case .eink: return 0x000000
         }
     }
 
     var mutedHex: UInt32 {
         switch self {
-        case .auto, .paper: return 0x7A6F60
-        case .white: return 0x6E6E6E
-        case .sepia: return 0x84704F
-        case .gray: return 0x6A6A66
-        case .green: return 0x5E7058
-        case .pink: return 0x7A5A60
-        case .night: return 0x8F9C94
-        case .navy: return 0x8090A6
-        case .black: return 0x7A7A7A
+        case .auto, .paper: return 0x7A7062
+        case .white: return 0x6E6E73
+        case .sepia: return 0x7E6A4D
+        case .gray: return 0x6D6D69
+        case .green: return 0x5D6E58
+        case .pink: return 0x7B5B61
+        case .night: return 0x8E939D
+        case .navy: return 0x8292A8
+        case .black: return 0x848488
         case .eink: return 0x000000
         }
     }
 
     var accentHex: UInt32 {
         switch self {
-        case .auto, .paper, .white, .green: return 0x2F5D50
-        case .sepia: return 0x7A4E1E
-        case .gray: return 0x3E5470
+        case .auto, .paper, .white, .green: return 0x2A5B4D
+        case .sepia: return 0x7D4F20
+        case .gray: return 0x3C526E
         case .pink: return 0xA8405A
-        case .night, .black: return 0x9CC8B4
+        case .night, .black: return 0x9BC6B2
         case .navy: return 0x8FB4E0
         case .eink: return 0x000000
         }
@@ -649,15 +649,15 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
 
     var ruleHex: UInt32 {
         switch self {
-        case .auto, .paper: return 0xE3D8C3
-        case .white: return 0xE4E4E4
-        case .sepia: return 0xDCC69C
-        case .gray: return 0xD0D0CC
-        case .green: return 0xC6D8BC
-        case .pink: return 0xEBCFD4
-        case .night: return 0x2E3A34
-        case .navy: return 0x26324A
-        case .black: return 0x222222
+        case .auto, .paper: return 0xE5DDD0
+        case .white: return 0xE5E5E7
+        case .sepia: return 0xDFCEB0
+        case .gray: return 0xD6D6D2
+        case .green: return 0xC9DAC0
+        case .pink: return 0xEDD2D7
+        case .night: return 0x2E3238
+        case .navy: return 0x273349
+        case .black: return 0x242426
         case .eink: return 0x000000
         }
     }

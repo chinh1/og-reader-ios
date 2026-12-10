@@ -4,6 +4,7 @@ import UIKit
 
 struct ComicPdfReaderView: View {
     let bookId: String
+    var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     @State private var book: BookEntity?
@@ -187,7 +188,7 @@ struct ComicPdfReaderView: View {
             Button {
                 AppSettings.shared.lastOpenBookId = nil
                 cleanup()
-                dismiss()
+                if let onClose { onClose() } else { dismiss() }
             } label: {
                 Image(systemName: "chevron.left")
             }

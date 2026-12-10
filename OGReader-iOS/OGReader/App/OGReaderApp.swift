@@ -4,6 +4,8 @@ import SwiftUI
 struct OGReaderApp: App {
     @State private var selectedTab = 0
     @State private var openingBook: BookEntity?
+    @State private var presentedBook: BookEntity?
+    @State private var readerExpanded = false
     @State private var showAudioPlayer = false
     @State private var openAlertMessage: String?
     @State private var didAutoResume = false
@@ -48,13 +50,32 @@ struct OGReaderApp: App {
                     }
                     .padding(.bottom, 49)
                 }
+
+                if let book = presentedBook {
+                    Color.black
+                        .opacity(readerExpanded ? 0.28 : 0)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+
+                    Group {
+                        if book.isComic || book.isPdf {
+                            ComicPdfReaderView(bookId: book.id, onClose: closePresentedReader)
+                        } else {
+                            EpubReaderView(bookId: book.id, onClose: closePresentedReader)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: readerExpanded ? 0 : 38, style: .continuous))
+                    .shadow(color: .black.opacity(readerExpanded ? 0 : 0.25), radius: 22, y: 10)
+                    .scaleEffect(readerExpanded ? 1.0 : 0.78)
+                    .opacity(readerExpanded ? 1.0 : 0.0)
+                    .ignoresSafeArea()
+                    .zIndex(50)
+                }
             }
             .preferredColorScheme(settings.themeMode.preferredColorScheme)
-            .fullScreenCover(item: $openingBook) { book in
-                if book.isComic || book.isPdf {
-                    ComicPdfReaderView(bookId: book.id)
-                } else {
-                    EpubReaderView(bookId: book.id)
+            .onChange(of: openingBook) { _, newBook in
+                if let newBook {
+                    presentReader(newBook)
                 }
             }
             .fullScreenCover(isPresented: $showAudioPlayer) {
@@ -95,6 +116,29 @@ struct OGReaderApp: App {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private func presentReader(_ book: BookEntity) {
+        if presentedBook?.id == book.id && readerExpanded { return }
+        presentedBook = book
+        readerExpanded = false
+        DispatchQueue.main.async {
+            withAnimation(.spring(response: 0.40, dampingFraction: 0.88)) {
+                readerExpanded = true
+            }
+        }
+    }
+
+    private func closePresentedReader() {
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.90)) {
+            readerExpanded = false
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.36) {
+            if !readerExpanded {
+                presentedBook = nil
+                openingBook = nil
             }
         }
     }
