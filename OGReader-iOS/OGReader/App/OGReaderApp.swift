@@ -108,7 +108,6 @@ struct OGReaderApp: App {
             .shadow(color: .black.opacity(readerExpanded ? 0 : 0.25), radius: 22, y: 10)
             .scaleEffect(readerExpanded ? 1.0 : 0.78)
             .opacity(readerExpanded ? 1.0 : 0.0)
-            .ignoresSafeArea()
         }
     }
 

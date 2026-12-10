@@ -329,6 +329,9 @@
   }
 
   /* palette over a selection; with a start kept ("여기서 시작") it reads "N쪽부터 ● ● ● ● ● ×" */
+  var cachedSel = null;
+  bar.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  bar.addEventListener('touchstart', function (e) { e.stopPropagation(); }, { passive: true });
   var fromLbl = document.createElement('span');
   fromLbl.className = 'from';
   fromLbl.style.display = 'none';
@@ -349,7 +352,7 @@
     btn.addEventListener('click', function (e) {
       e.preventDefault();
       keepOnPage();
-      var s = currentSelection() || noteSelection();
+      var s = currentSelection() || noteSelection() || cachedSel;
       if (!s) return;
       var t = (inTr(s.range.commonAncestorContainer) ? s.text : origSelection(s.range, s.text)).trim();
       window.getSelection().removeAllRanges();
@@ -525,8 +528,9 @@
     holdPage();   /* 112: once more before the palette is placed */
     var s = currentSelection();
     var note = s ? null : noteSelection();
-    if (!s && !note) { bar.style.display = 'none'; if (hlStart) refreshStrip(); return; }
+    if (!s && !note) { cachedSel = null; bar.style.display = 'none'; if (hlStart) refreshStrip(); return; }
     if (note) s = note;
+    cachedSel = s;
     /* 110: a translated page has no highlights (they are kept on the original's words);
        116: on a 대역 page only the translations are like that */
     var ro = TR && !note && (!TRP || inTr(s.range.commonAncestorContainer));
@@ -551,15 +555,16 @@
     bar.style.display = 'flex';
     var bw = bar.offsetWidth, bh = bar.offsetHeight;
     var x = Math.max(8, Math.min(W() - bw - 8, rect.left + rect.width / 2 - bw / 2));
-    var y = rect.top - bh - 16;
-    if (up || y < 8) y = Math.min(window.innerHeight - bh - 8, all.bottom + 30);
+    /* iOS shows its native selection callout above the selection, so place #hlbar below by default */
+    var y = all.bottom + 24;
+    if (y + bh + 12 > window.innerHeight) y = Math.max(8, rect.top - bh - 18);
     bar.style.left = x + 'px';
     bar.style.top = y + 'px';
   }
 
   function createFromSelection(color) {
     keepOnPage();
-    var s = currentSelection();
+    var s = currentSelection() || cachedSel;
     if (!s) return;
     var range = s.range, text, from = -1, to = -1;
     if (hlStart) {
@@ -582,7 +587,7 @@
     pre.setEnd(range.endContainer, range.endOffset);
     var anchor = origString(pre).slice(-50);
     var id = String(Date.now());
-    if (text.trim().length < 2) return;
+    if (text.trim().length < 1) return;
     var h = { id: id, text: text.trim(), color: color, anchor: anchor };
     window.getSelection().removeAllRanges();
     bar.style.display = 'none';
@@ -617,7 +622,7 @@
 
   function startHere() {
     keepOnPage();
-    var s = currentSelection();
+    var s = currentSelection() || cachedSel;
     if (!s) return;
     var a = document.createRange(); a.setStart(s.range.startContainer, s.range.startOffset); a.collapse(true);
     var b = document.createRange(); b.setStart(s.range.endContainer, s.range.endOffset); b.collapse(true);
@@ -729,7 +734,7 @@
   }
   function keepOnPage() {
     if (!paged || slideRaf !== 0 || pendingTurn !== null) return;
-    var s = currentSelection();
+    var s = currentSelection() || cachedSel;
     if (!s) return;
     holdPage();   /* the rects below are of the page on screen */
     var sel = window.getSelection(), r = s.range;

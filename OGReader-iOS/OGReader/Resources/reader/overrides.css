@@ -125,7 +125,7 @@ html.paged.ownsel #content::selection, html.paged.ownsel #content ::selection { 
 /* 112: out of the way (and of the drag's point) while the selection is changing */
 html.selecting #hlbar, html.selecting #hlstrip { visibility: hidden; }
 #hlbar {
-  position: fixed; z-index: 13; display: none; gap: 9px; padding: 7px 11px;
+  position: fixed; z-index: 13; display: none; gap: 6px; padding: 6px 10px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.94);
   -webkit-backdrop-filter: blur(18px);
@@ -140,7 +140,7 @@ html.dark #hlbar {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 #hlbar button {
-  width: 24px; height: 24px; border-radius: 50%; border: 1.5px solid rgba(0, 0, 0, 0.12); padding: 0;
+  width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid rgba(0, 0, 0, 0.12); padding: 0;
   transition: transform 0.12s ease;
 }
 html.dark #hlbar button {
@@ -177,18 +177,18 @@ html.dark #hlbar button {
 #ttsbg div { position: absolute; background: rgba(200, 144, 46, 0.30); border-radius: 2px; }
 html:not(.paged) #book { position: relative; isolation: isolate; }
 #hlbar button.look {
-  width: auto; height: 26px; border-radius: 999px; padding: 0 11px; margin-left: 2px;
-  background: rgba(128, 128, 128, 0.14); color: var(--fg); font: 600 12.5px/26px -apple-system, sans-serif; border: 0;
+  width: auto; height: 24px; border-radius: 999px; padding: 0 9px; margin-left: 1px;
+  background: rgba(128, 128, 128, 0.14); color: var(--fg); font: 600 12px/24px -apple-system, sans-serif; border: 0; white-space: nowrap;
 }
 /* a highlight across pages: start button, "N쪽부터" label, cancel, the start mark and the strip */
 #hlbar button.start {
-  width: auto; height: 26px; border-radius: 999px; padding: 0 11px;
-  background: var(--accent); color: var(--bg); font: 600 12.5px/26px -apple-system, sans-serif; border: 0;
+  width: auto; height: 24px; border-radius: 999px; padding: 0 9px;
+  background: var(--accent); color: var(--bg); font: 600 12px/24px -apple-system, sans-serif; border: 0; white-space: nowrap;
 }
-#hlbar .from { color: var(--fg); font: 600 12.5px/26px -apple-system, sans-serif; padding: 0 2px; white-space: nowrap; }
+#hlbar .from { color: var(--fg); font: 600 12px/24px -apple-system, sans-serif; padding: 0 2px; white-space: nowrap; }
 #hlbar button.cancel {
-  width: 26px; height: 26px; border-radius: 50%;
-  background: rgba(128, 128, 128, 0.14); color: var(--fg); font: 600 14px/26px -apple-system, sans-serif; border: 0;
+  width: 24px; height: 24px; border-radius: 50%;
+  background: rgba(128, 128, 128, 0.14); color: var(--fg); font: 600 13px/24px -apple-system, sans-serif; border: 0;
 }
 #hlstart {
   position: fixed; z-index: 6; display: none; width: 3px; border-radius: 2px;
