@@ -60,6 +60,7 @@ struct EpubReaderView: View {
     @State private var lastActiveTime = Date()
     @State private var timeTimer: Timer?
     @State private var lastEdgeTime = Date.distantPast
+    @State private var preloadGen = 0
 
     @StateObject private var bridge = ReaderWebBridgeController()
 
@@ -384,7 +385,7 @@ struct EpubReaderView: View {
                             Button {
                                 prefs.theme = t
                                 let res = (t == .auto ? (AppSettings.shared.themeMode.readerTheme ?? t.resolved(appDark: colorScheme == .dark)) : t)
-                                bridge.eval("window.Reader && window.Reader.setTheme(\(res.jsThemeObject), \(res.dark));")
+                                bridge.evalAll("window.Reader && window.Reader.setTheme(\(res.jsThemeObject), \(res.dark));")
                             } label: {
                                 VStack(spacing: 4) {
                                     Circle()
@@ -422,7 +423,7 @@ struct EpubReaderView: View {
                     get: { AppSettings.shared.showHead },
                     set: {
                         AppSettings.shared.showHead = $0
-                        bridge.eval("window.Reader && window.Reader.setHead(\($0 ? "true" : "false"));")
+                        bridge.evalAll("window.Reader && window.Reader.setHead(\($0 ? "true" : "false"));")
                         applyLiveInsets()
                     }
                 ))
@@ -439,7 +440,7 @@ struct EpubReaderView: View {
                             let href = FontManager.shared.cssHref(for: $0)
                             let famJS = opt.cssFamily.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
                             let hrefJS = href.map { "'\($0.replacingOccurrences(of: "'", with: "\\'"))'" } ?? "null"
-                            bridge.eval("window.Reader && window.Reader.setFontFamily('\(famJS)', \(hrefJS));")
+                            bridge.evalAll("window.Reader && window.Reader.setFontFamily('\(famJS)', \(hrefJS));")
                         }
                     )) {
                         ForEach(FontManager.shared.all) { f in
@@ -457,7 +458,7 @@ struct EpubReaderView: View {
                     Spacer()
                     Stepper("", value: Binding(
                         get: { prefs.fontPx },
-                        set: { prefs.fontPx = $0; bridge.eval("window.Reader && window.Reader.setFont(\($0));") }
+                        set: { prefs.fontPx = $0; bridge.evalAll("window.Reader && window.Reader.setFont(\($0));") }
                     ), in: 12...34)
                     .labelsHidden()
                 }
@@ -466,13 +467,13 @@ struct EpubReaderView: View {
                     Spacer()
                     Stepper("", value: Binding(
                         get: { prefs.lineHeight },
-                        set: { prefs.lineHeight = $0; bridge.eval("window.Reader && window.Reader.setLineHeight(\(String(format: "%.1f", Float($0) / 10.0)));") }
+                        set: { prefs.lineHeight = $0; bridge.evalAll("window.Reader && window.Reader.setLineHeight(\(String(format: "%.1f", Float($0) / 10.0)));") }
                     ), in: 13...24)
                     .labelsHidden()
                 }
                 Picker("굵기", selection: Binding(
                     get: { prefs.weight },
-                    set: { prefs.weight = $0; bridge.eval("window.Reader && window.Reader.setWeight(\($0));") }
+                    set: { prefs.weight = $0; bridge.evalAll("window.Reader && window.Reader.setWeight(\($0));") }
                 )) {
                     Text("보통").tag(0)
                     Text("약간 굵게").tag(1)
@@ -485,7 +486,7 @@ struct EpubReaderView: View {
                     set: {
                         prefs.mode = $0
                         bridge.pagedMode = ($0 == .page)
-                        bridge.eval("window.Reader && window.Reader.setView('\($0 == .page ? "page" : "scroll")');")
+                        bridge.evalAll("window.Reader && window.Reader.setView('\($0 == .page ? "page" : "scroll")');")
                     }
                 )) {
                     ForEach(ReaderMode.allCases, id: \.self) { m in
@@ -497,7 +498,7 @@ struct EpubReaderView: View {
                 if prefs.mode == .page {
                     Picker("넘김 효과", selection: Binding(
                         get: { prefs.turnStyle },
-                        set: { prefs.turnStyle = $0; bridge.turnStyle = $0; bridge.eval("window.Reader && window.Reader.setTurn('\($0.rawValue)');") }
+                        set: { prefs.turnStyle = $0; bridge.turnStyle = $0; bridge.evalAll("window.Reader && window.Reader.setTurn('\($0.rawValue)');") }
                     )) {
                         ForEach(TurnStyle.allCases, id: \.self) { ts in
                             Text(ts.label).tag(ts)
@@ -968,6 +969,19 @@ struct EpubReaderView: View {
                 }
             }
         }
+        bridge.onChapterPromoted = { newSpine, newPage, newTotal in
+            self.spineIndex = newSpine
+            self.currentPage = newPage
+            self.totalPages = newTotal
+            self.chapterFraction = newPage <= 1 ? 0 : 1
+            self.lastActiveTime = Date()
+            self.bridge.hasPrevChapter = (newSpine > 0)
+            if let pkg = self.pkg {
+                self.bridge.hasNextChapter = (newSpine + 1 < pkg.spine.count)
+            }
+            self.saveCurrentPlace()
+            self.preloadAdjacentChapters(for: newSpine)
+        }
         bridge.onLink = { urlStr in
             if urlStr.hasPrefix("http://") || urlStr.hasPrefix("https://"), let u = URL(string: urlStr) {
                 UIApplication.shared.open(u)
@@ -981,9 +995,138 @@ struct EpubReaderView: View {
         }
     }
 
+    private static let preloadQueue = DispatchQueue(label: "og.reader.preload", qos: .userInitiated)
+
+    private struct ChapterRenderInputs {
+        let bookId: String
+        let pkg: EpubPackage
+        let paged: Bool
+        let fontId: String
+        let fontPx: Int
+        let lineHeight: Float
+        let padTop: Int
+        let padBottom: Int
+        let marginH: Int
+        let turnRaw: String
+        let fontFamily: String
+        let fontCssHref: String?
+        let animate: Bool
+        let weight: Int
+        let showHead: Bool
+        let liftHeads: Bool
+        let publisherStyle: Bool
+        let theme: ReaderTheme
+    }
+
+    private func currentRenderInputs(pkg: EpubPackage) -> ChapterRenderInputs {
+        let fontOpt = FontManager.shared.option(for: prefs.fontId)
+        return ChapterRenderInputs(
+            bookId: bookId,
+            pkg: pkg,
+            paged: prefs.mode == .page,
+            fontId: prefs.fontId,
+            fontPx: prefs.fontPx,
+            lineHeight: Float(prefs.lineHeight) / 10.0,
+            padTop: currentPadTop,
+            padBottom: currentPadBottom,
+            marginH: prefs.marginH,
+            turnRaw: prefs.turnStyle.rawValue,
+            fontFamily: fontOpt.cssFamily,
+            fontCssHref: FontManager.shared.cssHref(for: prefs.fontId),
+            animate: prefs.turnStyle != .none && !AppSettings.shared.eInkMode,
+            weight: prefs.weight,
+            showHead: AppSettings.shared.showHead,
+            liftHeads: prefs.liftHeads,
+            publisherStyle: prefs.publisherStyle,
+            theme: resolvedTheme
+        )
+    }
+
+    private nonisolated static func renderChapterHTML(
+        inputs: ChapterRenderInputs,
+        index: Int,
+        start: Float,
+        anchor: String? = nil,
+        focus: String? = nil,
+        find: String? = nil,
+        findNth: Int = 0,
+        translationMap: [String: String]? = nil,
+        pairView: Bool = false,
+        trLang: String = "ko"
+    ) -> (html: String, baseURL: URL?) {
+        let item = inputs.pkg.spine[index]
+        let doc = ChapterLoader.load(bookId: inputs.bookId, path: item.path)
+        let hls = AppDatabase.shared.highlights(for: inputs.bookId, spineIndex: index).map {
+            PageHighlight(id: $0.id, text: $0.text, color: $0.color, anchor: $0.anchor)
+        }
+        let chapterTitle = inputs.pkg.toc.first(where: { $0.path == item.path })?.title ?? "제 \(index + 1)장"
+        let cfg = ReaderJSConfig(
+            paged: inputs.paged,
+            fontPx: inputs.fontPx,
+            lineHeight: inputs.lineHeight,
+            start: start,
+            anchor: anchor,
+            padTop: inputs.padTop,
+            padBottom: inputs.padBottom,
+            padLeft: inputs.marginH,
+            padRight: inputs.marginH,
+            turn: inputs.turnRaw,
+            fontFamily: inputs.fontFamily,
+            highlights: hls,
+            focus: focus,
+            find: find,
+            findNth: findNth,
+            animate: inputs.animate,
+            spread: false,
+            weight: inputs.weight,
+            colors: ReaderHtmlBuilder.highlightColors,
+            docUrl: doc.url,
+            head: inputs.showHead ? chapterTitle : "",
+            headShow: inputs.showHead,
+            hasPrev: index > 0,
+            hasNext: index + 1 < inputs.pkg.spine.count,
+            liftHeads: inputs.liftHeads,
+            tr: translationMap,
+            pair: pairView,
+            bookLang: inputs.pkg.language,
+            trLang: trLang
+        )
+        let html = ReaderHtmlBuilder.build(
+            doc: doc,
+            config: cfg,
+            fontCssHref: inputs.fontCssHref,
+            publisherStyle: inputs.publisherStyle,
+            theme: inputs.theme
+        )
+        return (html, URL(string: doc.url))
+    }
+
+    private func preloadAdjacentChapters(for index: Int) {
+        guard let pkg, prefs.mode == .page, prefs.turnStyle == .cover, !prefs.translateEnabled else { return }
+        preloadGen += 1
+        let gen = preloadGen
+        let inputs = currentRenderInputs(pkg: pkg)
+        let key = "\(inputs.fontId)|\(inputs.fontPx)|\(inputs.lineHeight)|\(inputs.weight)|\(inputs.marginH)|\(inputs.padTop)|\(inputs.theme.rawValue)|\(inputs.showHead)"
+        let targets: [(dir: Int, idx: Int, start: Float)] = [
+            (1, index + 1, 0),
+            (-1, index - 1, 1)
+        ]
+        Self.preloadQueue.async {
+            for t in targets {
+                guard t.idx >= 0, t.idx < inputs.pkg.spine.count else { continue }
+                let rendered = Self.renderChapterHTML(inputs: inputs, index: t.idx, start: t.start)
+                DispatchQueue.main.async {
+                    guard self.preloadGen == gen else { return }
+                    self.bridge.preload(dir: t.dir, spineIndex: t.idx, html: rendered.html, baseURL: rendered.baseURL, key: key)
+                }
+            }
+        }
+    }
+
     private func loadChapter(_ index: Int, start: Float) {
         guard let pkg, index >= 0, index < pkg.spine.count else { return }
-        bridge.cancelActiveDrag()
+        bridge.cancelActiveDrag(keepPendingEdge: true)
+        bridge.setActiveSpineIndex(index)
         bridge.pagedMode = (prefs.mode == .page)
         bridge.turnStyle = prefs.turnStyle
         bridge.hasPrevChapter = (index > 0)
@@ -992,11 +1135,6 @@ struct EpubReaderView: View {
         bridge.isPopupOpen = false
         spineIndex = index
         chapterFraction = start
-        let item = pkg.spine[index]
-        let doc = ChapterLoader.load(bookId: bookId, path: item.path)
-        let theme = resolvedTheme
-        let fontOpt = FontManager.shared.option(for: prefs.fontId)
-        let fontCssHref = FontManager.shared.cssHref(for: prefs.fontId)
 
         if prefs.translateEnabled {
             translationMap = AiCacheStore.getTranslation(bookId: bookId, spineIndex: index, lang: prefs.translateLang)
@@ -1007,39 +1145,17 @@ struct EpubReaderView: View {
             translationMap = nil
         }
 
-        let hls = AppDatabase.shared.highlights(for: bookId, spineIndex: index).map {
-            PageHighlight(id: $0.id, text: $0.text, color: $0.color, anchor: $0.anchor)
-        }
-
-        let cfg = ReaderJSConfig(
-            paged: prefs.mode == .page,
-            fontPx: prefs.fontPx,
-            lineHeight: Float(prefs.lineHeight) / 10.0,
+        let inputs = currentRenderInputs(pkg: pkg)
+        let rendered = Self.renderChapterHTML(
+            inputs: inputs,
+            index: index,
             start: start,
             anchor: anchorId,
-            padTop: currentPadTop,
-            padBottom: currentPadBottom,
-            padLeft: prefs.marginH,
-            padRight: prefs.marginH,
-            turn: prefs.turnStyle.rawValue,
-            fontFamily: fontOpt.cssFamily,
-            highlights: hls,
             focus: focusHighlightId,
             find: findQuery,
             findNth: findNth,
-            animate: prefs.turnStyle != .none && !AppSettings.shared.eInkMode,
-            spread: false,
-            weight: prefs.weight,
-            colors: ReaderHtmlBuilder.highlightColors,
-            docUrl: doc.url,
-            head: AppSettings.shared.showHead ? currentChapterTitle : "",
-            headShow: AppSettings.shared.showHead,
-            hasPrev: index > 0,
-            hasNext: index + 1 < pkg.spine.count,
-            liftHeads: prefs.liftHeads,
-            tr: prefs.translateEnabled ? translationMap : nil,
-            pair: prefs.pairView,
-            bookLang: pkg.language,
+            translationMap: prefs.translateEnabled ? translationMap : nil,
+            pairView: prefs.pairView,
             trLang: prefs.translateLang.rawValue
         )
 
@@ -1047,16 +1163,11 @@ struct EpubReaderView: View {
         focusHighlightId = nil
         findQuery = nil
 
-        htmlContent = ReaderHtmlBuilder.build(
-            doc: doc,
-            config: cfg,
-            fontCssHref: fontCssHref,
-            publisherStyle: prefs.publisherStyle,
-            theme: theme
-        )
-        baseURL = URL(string: doc.url)
+        htmlContent = rendered.html
+        baseURL = rendered.baseURL
         loadToken = UUID().uuidString
         saveCurrentPlace()
+        preloadAdjacentChapters(for: index)
     }
 
     private var currentPadTop: Int {
@@ -1070,7 +1181,7 @@ struct EpubReaderView: View {
     }
 
     private func applyLiveInsets() {
-        bridge.eval("window.Reader && window.Reader.setInsets(\(currentPadTop), \(currentPadBottom), \(prefs.marginH), \(prefs.marginH));")
+        bridge.evalAll("window.Reader && window.Reader.setInsets(\(currentPadTop), \(currentPadBottom), \(prefs.marginH), \(prefs.marginH));")
     }
 
     private func reloadCurrentChapter(start: Float) {
