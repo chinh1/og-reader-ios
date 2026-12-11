@@ -1102,6 +1102,18 @@
   }
 
   var kept = null;   /* 116: { at, page }: the words the view was last changed at, until the page turns */
+  function jumpToPlaceRange(at, fallbackFrac) {
+    layout(fallbackFrac);
+    var r = at ? at.getClientRects()[0] : null;
+    if (r) {
+      if (paged) go(Math.floor((r.left + vp.scrollLeft + 1) / W()));
+      else {
+        var head = headHeight();
+        window.scrollTo(0, Math.max(0, window.scrollY + r.top - Math.max(padTop, head ? head + 8 : 0)));
+        report();
+      }
+    }
+  }
   window.Reader = {
     next: function () {
       if (atEnd()) { if (CFG.hasNext) bridge.edge(1, turnY); turnY = 0.5; return; }
@@ -1152,26 +1164,34 @@
       if (tts && tts[ttsNow]) ttsPaint(ttsNow);
     },
     setFontFamily: function (stack, href) {
-      var f = fraction();
+      var at = placeRange(), f = fraction();
       if (href && !document.querySelector('link[data-font="' + href + '"]')) {
         var l = document.createElement('link');
         l.rel = 'stylesheet'; l.href = href; l.setAttribute('data-font', href);
         document.head.appendChild(l);
       }
       html.style.setProperty('--font', stack);
-      layout(f);
+      jumpToPlaceRange(at, f);
       /* web fonts arrive asynchronously and change the flow */
-      setTimeout(function () { layout(f); }, 350);
-      setTimeout(function () { layout(f); }, 1200);
-      if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { layout(f); });
+      setTimeout(function () { jumpToPlaceRange(at, f); }, 350);
+      setTimeout(function () { jumpToPlaceRange(at, f); }, 1200);
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { jumpToPlaceRange(at, f); });
     },
-    setFont: function (px) { var f = fraction(); html.style.setProperty('--fs', px + 'px'); layout(f); },
-    setLineHeight: function (lh) { var f = fraction(); html.style.setProperty('--lh', String(lh)); layout(f); },
+    setFont: function (px) {
+      var at = placeRange(), f = fraction();
+      html.style.setProperty('--fs', px + 'px');
+      jumpToPlaceRange(at, f);
+    },
+    setLineHeight: function (lh) {
+      var at = placeRange(), f = fraction();
+      html.style.setProperty('--lh', String(lh));
+      jumpToPlaceRange(at, f);
+    },
     setMode: function (m) {
-      var f = fraction();
+      var at = placeRange(), f = fraction();
       paged = (m === 'page');
       html.classList.toggle('paged', paged);
-      layout(f);
+      jumpToPlaceRange(at, f);
     },
     /* 106: read aloud's scroll view and back — unlike setMode, opens at the same words */
     setView: function (m) {
@@ -1182,22 +1202,14 @@
       focusId = null; anchorId = null;
       paged = (m === 'page');
       html.classList.toggle('paged', paged);
-      layout(f);
-      var r = at ? at.getClientRects()[0] : null;
-      if (r) {
-        if (paged) go(Math.floor((r.left + vp.scrollLeft + 1) / W()));
-        else {
-          var head = headHeight();
-          window.scrollTo(0, Math.max(0, window.scrollY + r.top - Math.max(padTop, head ? head + 8 : 0)));
-          report();
-        }
-      }
+      jumpToPlaceRange(at, f);
       if (tts && tts[ttsNow]) ttsPaint(ttsNow); else ttsAt = null;
     },
     setInsets: function (t, b, l, r) {
-      var f = fraction(); padTop = t; padBottom = b;
+      var at = placeRange(), f = fraction();
+      padTop = t; padBottom = b;
       if (l !== undefined) { padL = l; padR = r; }
-      layout(f);
+      jumpToPlaceRange(at, f);
     },
     goFraction: function (f) { layout(f); },
     setHead: function (v) { document.getElementById('rhead').style.display = v ? '' : 'none'; },

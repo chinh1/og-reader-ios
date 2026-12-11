@@ -271,9 +271,18 @@ struct ComicPdfReaderView: View {
                 get: { AppSettings.shared.keepScreenOn },
                 set: { AppSettings.shared.keepScreenOn = $0; UIApplication.shared.isIdleTimerDisabled = $0 }
             ))
+            Toggle("상태바 숨기기 (전체 화면)", isOn: Binding(
+                get: { AppSettings.shared.hideStatusBar },
+                set: { AppSettings.shared.hideStatusBar = $0 }
+            ))
         }
         .padding(18)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
         .padding()
     }
 
@@ -305,11 +314,17 @@ struct ComicPdfReaderView: View {
         savePosition(page: currentPage)
     }
 
+    private static let saveQueue = DispatchQueue(label: "og.comic.savepos", qos: .utility)
+
     private func savePosition(page: Int) {
         let prog = Float(page + 1) / Float(max(1, totalPages))
-        AppDatabase.shared.savePosition(bookId: bookId, spineIndex: page, fraction: 0, progress: min(1, prog))
-        if page + 1 >= totalPages {
-            AppDatabase.shared.setFinished(bookId: bookId, finishedAt: Int64(Date().timeIntervalSince1970 * 1000))
+        let id = bookId
+        let isLast = page + 1 >= totalPages
+        Self.saveQueue.async {
+            AppDatabase.shared.savePosition(bookId: id, spineIndex: page, fraction: 0, progress: min(1, prog))
+            if isLast {
+                AppDatabase.shared.setFinished(bookId: id, finishedAt: Int64(Date().timeIntervalSince1970 * 1000))
+            }
         }
     }
 
