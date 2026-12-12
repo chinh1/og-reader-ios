@@ -42,6 +42,8 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
             -archivePath build/OGReader.xcarchive \
+            MARKETING_VERSION="3.5.${{ github.run_number }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -65,6 +67,52 @@ jobs:
           zip -qry ../OGReader-unsigned.ipa Payload
           ls -lh ../OGReader-unsigned.ipa
 
+      - name: Generate SideStore apps.json
+        env:
+          TAG_NAME: ${{ github.ref_name == 'main' && format('v3.5.279-ios.{0}', github.run_number) || github.ref_name }}
+          RUN_NUM: ${{ github.run_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, datetime
+          tag = os.environ['TAG_NAME']
+          run_num = os.environ['RUN_NUM']
+          repo = os.environ['REPO']
+          ipa_size = os.path.getsize('OGReader-unsigned.ipa')
+          changelog = open('CHANGELOG.md', encoding='utf-8').read()[:1500] if os.path.exists('CHANGELOG.md') else ''
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+          data = {
+            "name": "OG Reader iOS",
+            "identifier": "com.oasisreader.app.source",
+            "sourceURL": f"https://github.com/{repo}/releases/latest/download/apps.json",
+            "apps": [
+              {
+                "name": "OG Reader",
+                "bundleIdentifier": "com.oasisreader.app.ios",
+                "developerName": "OG Reader",
+                "subtitle": "EPUB · 만화 · PDF · 북오아시스 · 115 리더",
+                "localizedDescription": changelog,
+                "iconURL": f"https://raw.githubusercontent.com/{repo}/main/OGReader-iOS/OGReader/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+                "tintColor": "#1F4F3D",
+                "category": "books",
+                "versions": [
+                  {
+                    "version": f"3.5.{run_num}",
+                    "buildVersion": str(run_num),
+                    "date": now_iso,
+                    "localizedDescription": f"Build #{run_num}",
+                    "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/OGReader-unsigned.ipa",
+                    "size": ipa_size,
+                    "minOSVersion": "17.0"
+                  }
+                ]
+              }
+            ]
+          }
+          with open('apps.json', 'w', encoding='utf-8') as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+          PY
+
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
@@ -77,5 +125,7 @@ jobs:
         with:
           tag_name: ${{ github.ref_name == 'main' && format('v3.5.279-ios.{0}', github.run_number) || github.ref_name }}
           name: "OG Reader iOS (${{ github.run_number }})"
-          files: OGReader-iOS/OGReader-unsigned.ipa
+          files: |
+            OGReader-iOS/OGReader-unsigned.ipa
+            OGReader-iOS/apps.json
           body_path: OGReader-iOS/CHANGELOG.md
