@@ -542,6 +542,7 @@ final class AudioPlaybackManager {
     private(set) var positionSec: Double = 0
     private(set) var durationSec: Double = 0
     private(set) var error: String?
+    private(set) var statusNote: String?
     private(set) var sleepAt: Date?
     private(set) var sleepAtTrackEnd = false
 
@@ -703,10 +704,14 @@ final class AudioPlaybackManager {
                 } else if let web {
                     let streamPath = "/api/media/audiobooks/\(book.id)/tracks/\(track.id)/stream"
                     if forceTempFile {
+                        await MainActor.run {
+                            if self.statusNote == nil { self.statusNote = "오디오 파일 받아서 재생 중..." }
+                        }
                         let tmpFile = try await web.downloadToTemp(streamPath, trackId: track.id)
                         await MainActor.run { self.tempDecryptedURL = tmpFile }
                         item = AVPlayerItem(url: tmpFile)
                     } else {
+                        await MainActor.run { self.statusNote = "스트리밍 연결 중..." }
                         try await web.ensureLogin()
                         let streamStr = web.absolute(streamPath)
                         guard let streamURL = URL(string: streamStr) else {
@@ -768,12 +773,15 @@ final class AudioPlaybackManager {
                 switch it.status {
                 case .failed:
                     if canFallbackToTemp && self.book != nil && self.web != nil {
+                        self.statusNote = "임시 파일로 받아서 재생 중... (\(Self.describeError(it.error)))"
                         self.loadAndPlay(track: trackIndex, atSeconds: seekSec, autoPlay: autoPlay, forceTempFile: true)
                         return
                     }
+                    self.statusNote = nil
                     self.error = Self.describeError(it.error)
                     self.playing = false
                 case .readyToPlay:
+                    self.statusNote = nil
                     let d = it.duration.seconds
                     if d.isFinite && d > 0 {
                         self.durationSec = d

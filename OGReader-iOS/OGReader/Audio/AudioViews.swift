@@ -89,6 +89,8 @@ struct AudioPlayerScreen: View {
 
                     if let err = mgr.error {
                         Text(err).font(.caption).foregroundStyle(.red)
+                    } else if let note = mgr.statusNote {
+                        Text(note).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal)
                     }
 
                     // Scrubber
