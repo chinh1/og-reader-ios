@@ -709,14 +709,11 @@ final class AudioPlaybackManager {
                     } else {
                         try await web.ensureLogin()
                         let streamStr = web.absolute(streamPath)
-                        guard let streamURL = URL(string: streamStr),
-                              let customURL = URL(string: "ogstream://stream/\(book.id)/\(track.id)") else {
+                        guard let streamURL = URL(string: streamStr) else {
                             throw URLError(.badURL)
                         }
-                        let loader = AuthenticatedStreamResourceLoader(streamURL: streamURL, web: web)
-                        let asset = AVURLAsset(url: customURL)
-                        asset.resourceLoader.setDelegate(loader, queue: self.loaderQueue)
-                        createdLoader = loader
+                        let cookies = web.cookiesForStreaming(url: streamURL)
+                        let asset = AVURLAsset(url: streamURL, options: [AVURLAssetHTTPCookiesKey: cookies])
                         item = AVPlayerItem(asset: asset)
                     }
                 } else {
@@ -732,7 +729,7 @@ final class AudioPlaybackManager {
                     let p = AVPlayer(playerItem: item)
                     p.automaticallyWaitsToMinimizeStalling = true
                     self.player = p
-                    self.attachObservers(to: p, item: item, trackIndex: index, seekSec: sec, autoPlay: autoPlay, canFallbackToTemp: !forceTempFile && createdLoader != nil)
+                    self.attachObservers(to: p, item: item, trackIndex: index, seekSec: sec, autoPlay: autoPlay, canFallbackToTemp: !forceTempFile)
                     if sec > 0 {
                         p.seek(to: CMTime(seconds: sec, preferredTimescale: 600))
                     }

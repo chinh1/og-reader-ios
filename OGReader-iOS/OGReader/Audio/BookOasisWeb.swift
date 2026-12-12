@@ -309,7 +309,7 @@ final class BookOasisWeb {
             return AudioTrack(id: tid, title: cleaned, durationSec: Self.dbl(t, "duration") ?? 0)
         }
         let resolvedId = Self.int(meta, "id") ?? aid ?? 0
-        let cover = Self.str(meta, "cover_image").map { absolute($0) }
+        let cover = Self.coverPath(Self.str(meta, "cover_image")).map { absolute($0) }
         let book = AudioBook(
             id: resolvedId,
             title: Self.str(meta, "series_alias", "series_name") ?? title,
