@@ -726,16 +726,16 @@ final class AudioPlaybackManager {
                         return
                     }
                     self.resourceLoader = createdLoader
+                    item.preferredForwardBufferDuration = 5
                     let p = AVPlayer(playerItem: item)
-                    p.automaticallyWaitsToMinimizeStalling = true
+                    p.automaticallyWaitsToMinimizeStalling = false
                     self.player = p
                     self.attachObservers(to: p, item: item, trackIndex: index, seekSec: sec, autoPlay: autoPlay, canFallbackToTemp: !forceTempFile)
                     if sec > 0 {
                         p.seek(to: CMTime(seconds: sec, preferredTimescale: 600))
                     }
                     if autoPlay {
-                        p.play()
-                        if self.rate != 1.0 { p.rate = self.rate }
+                        p.playImmediately(atRate: self.rate)
                         self.playing = true
                     }
                     self.updateNowPlaying()
