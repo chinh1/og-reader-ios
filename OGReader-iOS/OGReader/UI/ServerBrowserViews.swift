@@ -235,7 +235,7 @@ struct ServerEditSheet: View {
 
     private var urlPlaceholder: String {
         switch kind {
-        case "bookoasis", "audiobook": return "https://book.chinh.pp.ua"
+        case "bookoasis", "audiobook": return "https://book.example.com"
         case "kavita": return "https://kavita.example.com"
         case "webdav": return "https://nas.example.com/webdav"
         case "smb": return "smb://192.168.0.10/공유폴더"

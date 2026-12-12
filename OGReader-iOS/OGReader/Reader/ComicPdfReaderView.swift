@@ -4,6 +4,7 @@ import UIKit
 
 struct ComicPdfReaderView: View {
     let bookId: String
+    var streamTarget: BookOasisStreamTarget? = nil
     var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
@@ -24,8 +25,24 @@ struct ComicPdfReaderView: View {
 
     init(bookId: String, onClose: (() -> Void)? = nil) {
         self.bookId = bookId
+        self.streamTarget = nil
         self.onClose = onClose
         _prefs = State(initialValue: BookReaderPrefs(bookId: bookId))
+    }
+
+    init(streamTarget: BookOasisStreamTarget, onClose: (() -> Void)? = nil) {
+        self.bookId = streamTarget.id
+        self.streamTarget = streamTarget
+        self.onClose = onClose
+        _prefs = State(initialValue: BookReaderPrefs(bookId: streamTarget.id))
+    }
+
+    private var isPdfMode: Bool {
+        book?.isPdf == true || streamTarget?.book.fileFormat.lowercased() == "pdf"
+    }
+
+    private var displayTitle: String {
+        streamTarget?.book.displayTitle ?? book?.title ?? ""
     }
 
     private var slicePaths: [(path: String, half: Int?)] {
@@ -54,7 +71,7 @@ struct ComicPdfReaderView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            if book?.isPdf == true, let pdfDoc {
+            if isPdfMode, let pdfDoc {
                 GeometryReader { geo in
                     PdfKitRepresentable(
                         document: pdfDoc,
@@ -68,7 +85,7 @@ struct ComicPdfReaderView: View {
                 .onTapGesture {
                     withAnimation { showBars.toggle() }
                 }
-            } else if comicPkg != nil {
+            } else if comicPkg != nil || (streamTarget != nil && !isPdfMode) {
                 comicContent
             } else {
                 ProgressView("불러오는 중...")
@@ -135,52 +152,106 @@ struct ComicPdfReaderView: View {
 
     @ViewBuilder
     private var comicContent: some View {
-        let slices = slicePaths
-        if prefs.comicMode == .webtoon {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(slices.enumerated()), id: \.offset) { idx, item in
-                            ComicImageCell(bookId: bookId, relPath: item.path, half: item.half)
-                                .id(idx)
-                                .onAppear {
-                                    if abs(currentPage - idx) <= 2 || idx > currentPage {
-                                        currentPage = idx
+        if let target = streamTarget {
+            let count = max(1, totalPages)
+            if prefs.comicMode == .webtoon {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(0..<count, id: \.self) { idx in
+                                StreamComicImageCell(target: target, page: idx)
+                                    .id(idx)
+                                    .onAppear {
+                                        if abs(currentPage - idx) <= 2 || idx > currentPage {
+                                            currentPage = idx
+                                        }
+                                        BookOasisStreamPageCache.shared.prefetch(target: target, from: idx + 1, count: 2, total: count)
                                     }
-                                }
+                            }
                         }
                     }
+                    .onAppear {
+                        proxy.scrollTo(currentPage, anchor: .top)
+                    }
+                    .onTapGesture {
+                        withAnimation { showBars.toggle() }
+                    }
                 }
-                .onAppear {
-                    proxy.scrollTo(currentPage, anchor: .top)
+            } else {
+                TabView(selection: $currentPage) {
+                    ForEach(0..<count, id: \.self) { idx in
+                        ZoomableStreamComicPage(target: target, page: idx) { xRatio in
+                            if xRatio < 0.28 {
+                                let next = prefs.comicMode == .rtl ? idx + 1 : idx - 1
+                                if (0..<count).contains(next) {
+                                    withAnimation(.easeOut(duration: 0.22)) { currentPage = next }
+                                }
+                            } else if xRatio > 0.72 {
+                                let next = prefs.comicMode == .rtl ? idx - 1 : idx + 1
+                                if (0..<count).contains(next) {
+                                    withAnimation(.easeOut(duration: 0.22)) { currentPage = next }
+                                }
+                            } else {
+                                withAnimation { showBars.toggle() }
+                            }
+                        }
+                        .onAppear {
+                            BookOasisStreamPageCache.shared.prefetch(target: target, from: idx + 1, count: 2, total: count)
+                        }
+                        .tag(idx)
+                    }
                 }
-                .onTapGesture {
-                    withAnimation { showBars.toggle() }
-                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .environment(\.layoutDirection, prefs.comicMode == .rtl ? .rightToLeft : .leftToRight)
             }
         } else {
-            TabView(selection: $currentPage) {
-                ForEach(Array(slices.enumerated()), id: \.offset) { idx, item in
-                    ZoomableComicPage(bookId: bookId, relPath: item.path, half: item.half) { xRatio in
-                        if xRatio < 0.28 {
-                            let next = prefs.comicMode == .rtl ? idx + 1 : idx - 1
-                            if (0..<slices.count).contains(next) {
-                                withAnimation(.easeOut(duration: 0.22)) { currentPage = next }
+            let slices = slicePaths
+            if prefs.comicMode == .webtoon {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(slices.enumerated()), id: \.offset) { idx, item in
+                                ComicImageCell(bookId: bookId, relPath: item.path, half: item.half)
+                                    .id(idx)
+                                    .onAppear {
+                                        if abs(currentPage - idx) <= 2 || idx > currentPage {
+                                            currentPage = idx
+                                        }
+                                    }
                             }
-                        } else if xRatio > 0.72 {
-                            let next = prefs.comicMode == .rtl ? idx - 1 : idx + 1
-                            if (0..<slices.count).contains(next) {
-                                withAnimation(.easeOut(duration: 0.22)) { currentPage = next }
-                            }
-                        } else {
-                            withAnimation { showBars.toggle() }
                         }
                     }
-                    .tag(idx)
+                    .onAppear {
+                        proxy.scrollTo(currentPage, anchor: .top)
+                    }
+                    .onTapGesture {
+                        withAnimation { showBars.toggle() }
+                    }
                 }
+            } else {
+                TabView(selection: $currentPage) {
+                    ForEach(Array(slices.enumerated()), id: \.offset) { idx, item in
+                        ZoomableComicPage(bookId: bookId, relPath: item.path, half: item.half) { xRatio in
+                            if xRatio < 0.28 {
+                                let next = prefs.comicMode == .rtl ? idx + 1 : idx - 1
+                                if (0..<slices.count).contains(next) {
+                                    withAnimation(.easeOut(duration: 0.22)) { currentPage = next }
+                                }
+                            } else if xRatio > 0.72 {
+                                let next = prefs.comicMode == .rtl ? idx - 1 : idx + 1
+                                if (0..<slices.count).contains(next) {
+                                    withAnimation(.easeOut(duration: 0.22)) { currentPage = next }
+                                }
+                            } else {
+                                withAnimation { showBars.toggle() }
+                            }
+                        }
+                        .tag(idx)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .environment(\.layoutDirection, prefs.comicMode == .rtl ? .rightToLeft : .leftToRight)
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .environment(\.layoutDirection, prefs.comicMode == .rtl ? .rightToLeft : .leftToRight)
         }
     }
 
@@ -193,7 +264,7 @@ struct ComicPdfReaderView: View {
             } label: {
                 Image(systemName: "chevron.left")
             }
-            Text(book?.title ?? "")
+            Text(displayTitle)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
             Spacer()
@@ -287,6 +358,34 @@ struct ComicPdfReaderView: View {
     }
 
     private func setup() {
+        if AppSettings.shared.keepScreenOn { UIApplication.shared.isIdleTimerDisabled = true }
+        if let target = streamTarget {
+            totalPages = max(1, target.book.totalPages)
+            currentPage = min(max(0, target.book.pagesRead), max(0, totalPages - 1))
+            if target.book.fileFormat.lowercased() == "pdf" {
+                Task {
+                    if let data = try? await BookOasisWeb.of(server: target.server).streamPdfData(dbType: target.dbType, bookId: target.book.id),
+                       let doc = PDFDocument(data: data) {
+                        await MainActor.run {
+                            self.pdfDoc = doc
+                            self.totalPages = max(1, doc.pageCount)
+                            self.currentPage = min(max(0, self.currentPage), max(0, self.totalPages - 1))
+                        }
+                    }
+                }
+            }
+            Task {
+                if let st = try? await BookOasisWeb.of(server: target.server).getProgressState(dbType: target.dbType, bookId: target.book.id),
+                   st.pageIdx > 0 {
+                    await MainActor.run {
+                        if st.totalPages > 0 { totalPages = max(totalPages, st.totalPages) }
+                        currentPage = min(max(0, st.pageIdx), max(0, totalPages - 1))
+                    }
+                }
+            }
+            return
+        }
+
         AppSettings.shared.lastOpenBookId = bookId
         let b = AppDatabase.shared.getBook(bookId)
         book = b
@@ -298,7 +397,6 @@ struct ComicPdfReaderView: View {
             totalPages = max(1, slicePaths.count)
         }
         currentPage = min(max(0, b?.spineIndex ?? 0), max(0, totalPages - 1))
-        if AppSettings.shared.keepScreenOn { UIApplication.shared.isIdleTimerDisabled = true }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
             if Date().timeIntervalSince(lastActive) < 180 {
                 let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
@@ -325,6 +423,20 @@ struct ComicPdfReaderView: View {
         timer = nil
         UIApplication.shared.isIdleTimerDisabled = false
         savePosition(page: currentPage)
+        if let target = streamTarget {
+            let page = currentPage
+            let tot = max(1, totalPages)
+            Task {
+                await BookOasisWeb.of(server: target.server).saveProgress(
+                    dbType: target.dbType,
+                    bookId: target.book.id,
+                    pageIdx: page,
+                    totalPages: tot,
+                    flush: true
+                )
+            }
+            return
+        }
         if let bo = BookOasisSyncHelper.parse(book?.opdsId),
            let srv = ServerSettings.shared.get(bo.serverId) {
             let page = currentPage
@@ -344,6 +456,19 @@ struct ComicPdfReaderView: View {
     private static let saveQueue = DispatchQueue(label: "og.comic.savepos", qos: .utility)
 
     private func savePosition(page: Int) {
+        if let target = streamTarget {
+            let tot = max(1, totalPages)
+            Task {
+                await BookOasisWeb.of(server: target.server).saveProgress(
+                    dbType: target.dbType,
+                    bookId: target.book.id,
+                    pageIdx: page,
+                    totalPages: tot,
+                    flush: false
+                )
+            }
+            return
+        }
         let prog = Float(page + 1) / Float(max(1, totalPages))
         let id = bookId
         let isLast = page + 1 >= totalPages
@@ -527,6 +652,194 @@ private struct PdfKitRepresentable: UIViewRepresentable {
                     self.parent.currentPage = idx
                 }
             }
+        }
+    }
+}
+
+final class BookOasisStreamPageCache {
+    static let shared = BookOasisStreamPageCache()
+    private let cache = NSCache<NSString, UIImage>()
+    private var inFlight: Set<String> = []
+    private let lock = NSLock()
+
+    private init() {
+        cache.countLimit = 60
+    }
+
+    func key(target: BookOasisStreamTarget, page: Int) -> String {
+        "\(target.id)|\(page)"
+    }
+
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func load(target: BookOasisStreamTarget, page: Int) async -> UIImage? {
+        let k = key(target: target, page: page)
+        if let hit = cache.object(forKey: k as NSString) { return hit }
+        let web = BookOasisWeb.of(server: target.server)
+        if let data = try? await web.streamComicPageData(dbType: target.dbType, bookId: target.book.id, page: page),
+           let img = UIImage(data: data) {
+            cache.setObject(img, forKey: k as NSString)
+            return img
+        }
+        return nil
+    }
+
+    func prefetch(target: BookOasisStreamTarget, from: Int, count: Int, total: Int) {
+        for p in from..<min(total, from + count) where p >= 0 {
+            let k = key(target: target, page: p)
+            if cache.object(forKey: k as NSString) != nil { continue }
+            lock.lock()
+            let busy = inFlight.contains(k)
+            if !busy { inFlight.insert(k) }
+            lock.unlock()
+            if busy { continue }
+            Task {
+                _ = await load(target: target, page: p)
+                lock.lock()
+                inFlight.remove(k)
+                lock.unlock()
+            }
+        }
+    }
+}
+
+private struct StreamComicImageCell: View {
+    let target: BookOasisStreamTarget
+    let page: Int
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: .infinity)
+            } else {
+                ZStack {
+                    Color.black
+                    ProgressView().tint(.white)
+                }
+                .frame(height: 360)
+            }
+        }
+        .task(id: "\(target.id)|\(page)") {
+            image = await BookOasisStreamPageCache.shared.load(target: target, page: page)
+        }
+    }
+}
+
+private struct ZoomableStreamComicPage: UIViewRepresentable {
+    let target: BookOasisStreamTarget
+    let page: Int
+    let onSingleTap: (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onSingleTap: onSingleTap) }
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let sv = UIScrollView()
+        sv.backgroundColor = .black
+        sv.minimumZoomScale = 1.0
+        sv.maximumZoomScale = 4.0
+        sv.showsVerticalScrollIndicator = false
+        sv.showsHorizontalScrollIndicator = false
+        sv.bouncesZoom = true
+        sv.delegate = context.coordinator
+
+        let iv = UIImageView()
+        iv.contentMode = .scaleAspectFit
+        iv.isUserInteractionEnabled = true
+        sv.addSubview(iv)
+        context.coordinator.imageView = iv
+        context.coordinator.scrollView = sv
+
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.color = .white
+        spinner.hidesWhenStopped = true
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        sv.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: sv.frameLayoutGuide.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: sv.frameLayoutGuide.centerYAnchor)
+        ])
+        context.coordinator.spinner = spinner
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        sv.addGestureRecognizer(doubleTap)
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        sv.addGestureRecognizer(singleTap)
+
+        return sv
+    }
+
+    func updateUIView(_ uiView: UIScrollView, context: Context) {
+        context.coordinator.onSingleTap = onSingleTap
+        let key = BookOasisStreamPageCache.shared.key(target: target, page: page)
+        if context.coordinator.loadedKey != key {
+            context.coordinator.loadedKey = key
+            uiView.zoomScale = 1.0
+            if let cached = BookOasisStreamPageCache.shared.image(for: key) {
+                context.coordinator.imageView?.image = cached
+                context.coordinator.spinner?.stopAnimating()
+            } else {
+                context.coordinator.imageView?.image = nil
+                context.coordinator.spinner?.startAnimating()
+                let t = target
+                let p = page
+                Task {
+                    let img = await BookOasisStreamPageCache.shared.load(target: t, page: p)
+                    await MainActor.run {
+                        if context.coordinator.loadedKey == key {
+                            context.coordinator.imageView?.image = img
+                            context.coordinator.spinner?.stopAnimating()
+                        }
+                    }
+                }
+            }
+        }
+        if let iv = context.coordinator.imageView, iv.frame.size != uiView.bounds.size, uiView.bounds.size.width > 0 {
+            iv.frame = uiView.bounds
+            uiView.contentSize = uiView.bounds.size
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var onSingleTap: (CGFloat) -> Void
+        weak var imageView: UIImageView?
+        weak var scrollView: UIScrollView?
+        weak var spinner: UIActivityIndicatorView?
+        var loadedKey: String = ""
+
+        init(onSingleTap: @escaping (CGFloat) -> Void) {
+            self.onSingleTap = onSingleTap
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            imageView
+        }
+
+        @objc func handleDoubleTap(_ gr: UITapGestureRecognizer) {
+            guard let sv = scrollView else { return }
+            if sv.zoomScale > 1.05 {
+                sv.setZoomScale(1.0, animated: true)
+            } else {
+                let pt = gr.location(in: imageView)
+                let w = sv.bounds.width / 2.2
+                let h = sv.bounds.height / 2.2
+                sv.zoom(to: CGRect(x: pt.x - w / 2, y: pt.y - h / 2, width: w, height: h), animated: true)
+            }
+        }
+
+        @objc func handleSingleTap(_ gr: UITapGestureRecognizer) {
+            guard let sv = scrollView else { return }
+            let x = gr.location(in: sv).x
+            onSingleTap(x / max(1, sv.bounds.width))
         }
     }
 }

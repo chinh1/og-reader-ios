@@ -76,14 +76,21 @@ enum BookOasisSyncHelper {
         return (String(parts[1]), String(parts[2]), bid)
     }
 
+    static func canStreamDirectly(_ book: BookOasisBook) -> Bool {
+        let fmt = book.fileFormat.lowercased()
+        if fmt == "pdf" { return true }
+        return ["zip", "cbz", "cbr", "rar", "imgdir"].contains(fmt) && book.totalPages > 0
+    }
+
     @MainActor
-    static func openOrDownload(server: Server, dbType: String, book: BookOasisBook, onFinish: @escaping (String?) -> Void) {
+    static func openOrDownload(server: Server, dbType: String, book: BookOasisBook, forceDownload: Bool = false, onFinish: @escaping (String?) -> Void) {
         let oid = opdsId(serverId: server.id, dbType: dbType, bookId: book.id)
         if let existing = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) {
             onFinish(nil)
             DownloadManager.shared.signalOpenBook(existing.id)
             return
         }
+        let pinLocally = forceDownload || !AppSettings.shared.bookOasisStreamMode
         Task {
             do {
                 let web = BookOasisWeb.of(server: server)
@@ -104,7 +111,7 @@ enum BookOasisSyncHelper {
                     authorHint: book.seriesName ?? "",
                     sourceUrl: web.absolute("/api/media/books/\(book.id)/download?type=\(dbType)"),
                     opdsId: oid,
-                    pinned: true,
+                    pinned: pinLocally,
                     origin: BookOrigin(type: "bookoasis", serverId: server.id, title: book.seriesName ?? server.name),
                     coverData: coverData,
                     existingId: nil
@@ -136,6 +143,7 @@ enum BookOasisSyncHelper {
 struct BookOasisBrowseView: View {
     let server: Server
 
+    @Namespace private var boNamespace
     @State private var dbType: String = "general"
     @State private var libraries: [BookOasisLibrary] = []
     @State private var selectedLibraryId: String = "home"
@@ -149,6 +157,7 @@ struct BookOasisBrowseView: View {
     @State private var loading = false
     @State private var loadingMore = false
     @State private var openingBookId: Int?
+    @State private var streamingTarget: BookOasisStreamTarget?
     @State private var errorMsg: String?
 
     private var web: BookOasisWeb { BookOasisWeb.of(server: server) }
@@ -182,6 +191,11 @@ struct BookOasisBrowseView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Toggle("실시간 스트리밍 (저장 안 함)", isOn: Binding(
+                        get: { AppSettings.shared.bookOasisStreamMode },
+                        set: { AppSettings.shared.bookOasisStreamMode = $0 }
+                    ))
+                    Divider()
                     Picker("보관함", selection: $dbType) {
                         Text("일반 보관함").tag("general")
                         Text("성인 보관함").tag("adult")
@@ -197,6 +211,9 @@ struct BookOasisBrowseView: View {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                 }
             }
+        }
+        .fullScreenCover(item: $streamingTarget) { target in
+            streamDestination(for: target)
         }
         .onChange(of: dbType) { _, _ in
             selectedLibraryId = "home"
@@ -258,10 +275,14 @@ struct BookOasisBrowseView: View {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(history) { b in
                         Button {
-                            openingBookId = b.id
-                            BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b) { err in
-                                openingBookId = nil
-                                if let err { errorMsg = err }
+                            if AppSettings.shared.bookOasisStreamMode, BookOasisSyncHelper.canStreamDirectly(b) {
+                                streamingTarget = BookOasisStreamTarget(server: server, dbType: dbType, book: b)
+                            } else {
+                                openingBookId = b.id
+                                BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b) { err in
+                                    openingBookId = nil
+                                    if let err { errorMsg = err }
+                                }
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 5) {
@@ -282,6 +303,7 @@ struct BookOasisBrowseView: View {
                                 }
                                 .frame(width: 96, height: 144)
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .modifier(BookOasisZoomSource(id: "bo_\(b.id)", namespace: boNamespace))
                                 .overlay {
                                     if openingBookId == b.id {
                                         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -380,6 +402,16 @@ struct BookOasisBrowseView: View {
         }
     }
 
+    @ViewBuilder
+    private func streamDestination(for target: BookOasisStreamTarget) -> some View {
+        let view = ComicPdfReaderView(streamTarget: target)
+        if #available(iOS 18.0, *) {
+            view.navigationTransition(.zoom(sourceID: "bo_\(target.book.id)", in: boNamespace))
+        } else {
+            view
+        }
+    }
+
     private func loadInitial() async {
         loading = true
         defer { loading = false }
@@ -439,10 +471,12 @@ struct BookOasisSeriesDetailView: View {
     let dbType: String
     let series: BookOasisSeries
 
+    @Namespace private var detailNamespace
     @State private var books: [BookOasisBook] = []
     @State private var isFavorite: Bool = false
     @State private var loading = false
     @State private var busyBookId: Int?
+    @State private var streamingTarget: BookOasisStreamTarget?
     @State private var errorMsg: String?
 
     private var web: BookOasisWeb { BookOasisWeb.of(server: server) }
@@ -453,15 +487,20 @@ struct BookOasisSeriesDetailView: View {
                 let oid = BookOasisSyncHelper.opdsId(serverId: server.id, dbType: dbType, bookId: b.id)
                 let downloaded = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) != nil
                 Button {
-                    busyBookId = b.id
-                    BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b) { err in
-                        busyBookId = nil
-                        if let err { errorMsg = err }
+                    if AppSettings.shared.bookOasisStreamMode, BookOasisSyncHelper.canStreamDirectly(b) {
+                        streamingTarget = BookOasisStreamTarget(server: server, dbType: dbType, book: b)
+                    } else {
+                        busyBookId = b.id
+                        BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b) { err in
+                            busyBookId = nil
+                            if let err { errorMsg = err }
+                        }
                     }
                 } label: {
                     HStack(spacing: 12) {
                         BookOasisCoverImage(web: web, path: b.coverImage, title: b.displayTitle)
                             .frame(width: 52)
+                            .modifier(BookOasisZoomSource(id: "bo_\(b.id)", namespace: detailNamespace))
                         VStack(alignment: .leading, spacing: 5) {
                             Text(b.displayTitle)
                                 .font(.subheadline.weight(.medium))
@@ -487,12 +526,29 @@ struct BookOasisSeriesDetailView: View {
                         Spacer()
                         if busyBookId == b.id {
                             ProgressView()
+                        } else if downloaded {
+                            Image(systemName: "book.fill")
+                                .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
+                        } else if AppSettings.shared.bookOasisStreamMode && BookOasisSyncHelper.canStreamDirectly(b) {
+                            Image(systemName: "play.circle")
+                                .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
                         } else {
-                            Image(systemName: downloaded ? "book.fill" : "arrow.down.circle")
+                            Image(systemName: "arrow.down.circle")
                                 .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
                         }
                     }
                     .padding(.vertical, 4)
+                }
+                .contextMenu {
+                    Button {
+                        busyBookId = b.id
+                        BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b, forceDownload: true) { err in
+                            busyBookId = nil
+                            if let err { errorMsg = err }
+                        }
+                    } label: {
+                        Label("기기에 다운로드 후 열기", systemImage: "arrow.down.circle")
+                    }
                 }
             }
         }
@@ -529,10 +585,37 @@ struct BookOasisSeriesDetailView: View {
                 }
             }
         }
+        .fullScreenCover(item: $streamingTarget) { target in
+            streamDestination(for: target)
+        }
         .alert("알림", isPresented: Binding(get: { errorMsg != nil }, set: { if !$0 { errorMsg = nil } })) {
             Button("확인", role: .cancel) {}
         } message: {
             Text(errorMsg ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private func streamDestination(for target: BookOasisStreamTarget) -> some View {
+        let view = ComicPdfReaderView(streamTarget: target)
+        if #available(iOS 18.0, *) {
+            view.navigationTransition(.zoom(sourceID: "bo_\(target.book.id)", in: detailNamespace))
+        } else {
+            view
+        }
+    }
+}
+
+private struct BookOasisZoomSource: ViewModifier {
+    let id: String
+    let namespace: Namespace.ID?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), let namespace {
+            content.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            content
         }
     }
 }

@@ -974,3 +974,10 @@ struct BookOasisProgressState {
     let isCompleted: Bool
     let epubSession: String?
 }
+
+struct BookOasisStreamTarget: Identifiable, Hashable {
+    var id: String { "\(server.id)|\(dbType)|\(book.id)" }
+    let server: Server
+    let dbType: String
+    let book: BookOasisBook
+}

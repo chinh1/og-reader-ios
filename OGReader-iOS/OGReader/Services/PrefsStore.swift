@@ -99,6 +99,9 @@ final class AppSettings {
     var lastOpenBookId: String? {
         didSet { defaults.set(lastOpenBookId, forKey: "app_last_open_book_id") }
     }
+    var bookOasisStreamMode: Bool {
+        didSet { defaults.set(bookOasisStreamMode, forKey: "app_bo_stream_mode") }
+    }
 
     private init() {
         self.themeMode = AppThemeMode(rawValue: defaults.string(forKey: "app_theme_mode") ?? "") ?? .system
@@ -129,6 +132,7 @@ final class AppSettings {
         self.showHead = defaults.object(forKey: "reader_show_head") as? Bool ?? true
         self.autoResumeLastBook = defaults.object(forKey: "app_auto_resume_last_book") as? Bool ?? true
         self.lastOpenBookId = defaults.string(forKey: "app_last_open_book_id")
+        self.bookOasisStreamMode = defaults.object(forKey: "app_bo_stream_mode") as? Bool ?? true
     }
 
     var eInkMode: Bool { themeMode == .eink }

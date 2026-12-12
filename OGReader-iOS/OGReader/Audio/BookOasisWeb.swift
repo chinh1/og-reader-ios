@@ -504,6 +504,14 @@ final class BookOasisWeb {
         _ = try? await postJSON("/api/media/progress", body: body)
     }
 
+    func streamComicPageData(dbType: String = "general", bookId: Int, page: Int) async throws -> Data {
+        try await bytes("/api/media/stream?book_id=\(bookId)&page=\(max(0, page))&type=\(dbType)")
+    }
+
+    func streamPdfData(dbType: String = "general", bookId: Int) async throws -> Data {
+        try await bytes("/api/media/pdf?id=\(bookId)&type=\(dbType)")
+    }
+
     func downloadBookToTemp(dbType: String = "general", bookId: Int, format: String, title: String) async throws -> URL {
         try await ensureLogin()
         let fmt = format.lowercased()
