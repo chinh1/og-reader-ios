@@ -214,6 +214,16 @@ struct BookOasisBrowseView: View {
         .fullScreenCover(item: $streamingTarget) { target in
             streamDestination(for: target)
         }
+        .onChange(of: streamingTarget?.id) { oldVal, newVal in
+            if oldVal != nil && newVal == nil {
+                Task { await refreshHistory() }
+            }
+        }
+        .onAppear {
+            if !history.isEmpty {
+                Task { await refreshHistory() }
+            }
+        }
         .onChange(of: dbType) { _, _ in
             selectedLibraryId = "home"
             Task { await loadInitial() }
@@ -302,6 +312,16 @@ struct BookOasisBrowseView: View {
                                 }
                                 .frame(width: 96, height: 144)
                                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay(alignment: .topLeading) {
+                                    if !b.fileFormat.isEmpty {
+                                        Text(b.fileFormat == "imgdir" ? "IMG" : b.fileFormat.uppercased())
+                                            .font(.system(size: 9, weight: .bold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                            .padding(4)
+                                    }
+                                }
                                 .modifier(BookOasisZoomSource(id: "bo_\(b.id)", namespace: boNamespace))
                                 .overlay {
                                     if openingBookId == b.id {
@@ -358,6 +378,16 @@ struct BookOasisBrowseView: View {
                             VStack(alignment: .leading, spacing: 5) {
                                 ZStack(alignment: .topTrailing) {
                                     BookOasisCoverImage(web: web, path: s.coverImage, title: s.seriesName)
+                                        .overlay(alignment: .topLeading) {
+                                            if !s.fileFormat.isEmpty {
+                                                Text(s.fileFormat == "imgdir" ? "IMG" : s.fileFormat.uppercased())
+                                                    .font(.system(size: 9, weight: .bold))
+                                                    .padding(.horizontal, 5)
+                                                    .padding(.vertical, 2)
+                                                    .background(.ultraThinMaterial, in: Capsule())
+                                                    .padding(5)
+                                            }
+                                        }
                                     if s.booksCount > 1 {
                                         Text("\(s.booksCount)권")
                                             .font(.caption2.bold())
@@ -426,6 +456,12 @@ struct BookOasisBrowseView: View {
             page = 1
         } catch {
             if !isCancelError(error) { errorMsg = error.localizedDescription }
+        }
+    }
+
+    private func refreshHistory() async {
+        if let hist = try? await web.mediaHistory(dbType: dbType) {
+            history = hist
         }
     }
 
@@ -586,6 +622,16 @@ struct BookOasisSeriesDetailView: View {
         }
         .fullScreenCover(item: $streamingTarget) { target in
             streamDestination(for: target)
+        }
+        .onChange(of: streamingTarget?.id) { oldVal, newVal in
+            if oldVal != nil && newVal == nil {
+                Task { await refreshHistory() }
+            }
+        }
+        .onAppear {
+            if !history.isEmpty {
+                Task { await refreshHistory() }
+            }
         }
         .alert("알림", isPresented: Binding(get: { errorMsg != nil }, set: { if !$0 { errorMsg = nil } })) {
             Button("확인", role: .cancel) {}

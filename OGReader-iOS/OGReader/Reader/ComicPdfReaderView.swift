@@ -594,7 +594,8 @@ private struct ZoomableComicPage: UIViewRepresentable {
         sv.bouncesZoom = true
         sv.delegate = context.coordinator
 
-        let iv = UIImageView()
+        let iv = UIImageView(frame: sv.bounds)
+        iv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         iv.contentMode = .scaleAspectFit
         iv.isUserInteractionEnabled = true
         sv.addSubview(iv)
@@ -814,7 +815,8 @@ private struct ZoomableStreamComicPage: UIViewRepresentable {
         sv.bouncesZoom = true
         sv.delegate = context.coordinator
 
-        let iv = UIImageView()
+        let iv = UIImageView(frame: sv.bounds)
+        iv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         iv.contentMode = .scaleAspectFit
         iv.isUserInteractionEnabled = true
         sv.addSubview(iv)

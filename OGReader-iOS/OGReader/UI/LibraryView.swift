@@ -625,6 +625,16 @@ private struct BookTileView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(isSelected ? Color.accentColor : Color.black.opacity(0.06), lineWidth: isSelected ? 3 : 0.5))
                     .shadow(color: .black.opacity(0.08), radius: 5, x: 0, y: 2)
+                    .overlay(alignment: .topLeading) {
+                        if !book.format.isEmpty {
+                            Text(book.format.uppercased())
+                                .font(.system(size: 9, weight: .bold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .padding(6)
+                        }
+                    }
                     .overlay(alignment: .topTrailing) {
                         if selecting {
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")

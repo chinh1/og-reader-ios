@@ -938,6 +938,7 @@ struct BookOasisSeries: Identifiable, Hashable {
     let booksCount: Int
     let isFavorite: Bool
     let coverImage: String?
+    let fileFormat: String
 }
 
 struct BookOasisBook: Identifiable, Hashable {

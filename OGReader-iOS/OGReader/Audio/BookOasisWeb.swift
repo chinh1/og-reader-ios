@@ -418,7 +418,8 @@ final class BookOasisWeb {
                 publisher: (o["publisher"] as? String) ?? "",
                 booksCount: Self.int(o, "has_books_count", "book_count") ?? 1,
                 isFavorite: Self.boolVal(o, "is_favorite"),
-                coverImage: Self.coverPath(o["cover_image"] as? String)
+                coverImage: Self.coverPath(o["cover_image"] as? String),
+                fileFormat: ((o["file_format"] as? String) ?? (o["format"] as? String) ?? "").lowercased()
             )
         }
         let hasMore = Self.boolVal(obj, "has_more")
