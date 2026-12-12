@@ -388,7 +388,7 @@ struct BookOasisBrowseView: View {
             hasMore = res.hasMore
             page = 1
         } catch {
-            errorMsg = error.localizedDescription
+            if !isCancelError(error) { errorMsg = error.localizedDescription }
         }
     }
 
@@ -401,7 +401,7 @@ struct BookOasisBrowseView: View {
             hasMore = res.hasMore
             page = 1
         } catch {
-            errorMsg = error.localizedDescription
+            if !isCancelError(error) { errorMsg = error.localizedDescription }
         }
     }
 
@@ -416,8 +416,15 @@ struct BookOasisBrowseView: View {
             hasMore = res.hasMore
             page = next
         } catch {
-            errorMsg = error.localizedDescription
+            if !isCancelError(error) { errorMsg = error.localizedDescription }
         }
+    }
+
+    private func isCancelError(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlErr = error as? URLError, urlErr.code == .cancelled { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
     }
 }
 
@@ -511,7 +518,9 @@ struct BookOasisSeriesDetailView: View {
             do {
                 books = try await web.mediaDetail(dbType: dbType, series: series.seriesName, libraryId: String(series.libraryId))
             } catch {
-                errorMsg = error.localizedDescription
+                if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
+                    errorMsg = error.localizedDescription
+                }
             }
         }
         .alert("알림", isPresented: Binding(get: { errorMsg != nil }, set: { if !$0 { errorMsg = nil } })) {

@@ -152,12 +152,34 @@ final class BookOasisWeb {
 
     func bytes(_ pathOrUrl: String) async throws -> Data {
         try await ensureLogin()
-        guard let url = URL(string: absolute(pathOrUrl)) else { throw URLError(.badURL) }
+        let abs = absolute(pathOrUrl)
+        let encoded = abs.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? abs
+        guard let url = URL(string: abs) ?? URL(string: encoded) else { throw URLError(.badURL) }
         let (data, resp) = try await session.data(from: url)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw HttpError(statusCode: (resp as? HTTPURLResponse)?.statusCode ?? 0, message: "다운로드 실패")
+        guard let http = resp as? HTTPURLResponse else {
+            throw HttpError(statusCode: 0, message: "다운로드 실패")
+        }
+        if http.statusCode == 401 {
+            try await relogin()
+            let (d2, r2) = try await session.data(from: url)
+            guard let h2 = r2 as? HTTPURLResponse, (200..<300).contains(h2.statusCode) else {
+                throw HttpError(statusCode: (r2 as? HTTPURLResponse)?.statusCode ?? 0, message: "다운로드 실패")
+            }
+            return d2
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw HttpError(statusCode: http.statusCode, message: "다운로드 실패 (\(http.statusCode))")
         }
         return data
+    }
+
+    static func coverPath(_ raw: String?) -> String? {
+        guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { return nil }
+        if s.hasPrefix("http://") || s.hasPrefix("https://") { return s }
+        if !s.hasPrefix("/") {
+            s = s.hasPrefix("covers/") ? "/\(s)" : "/covers/\(s)"
+        }
+        return s
     }
 
     func cookiesForStreaming(url: URL) -> [HTTPCookie] {
@@ -396,7 +418,7 @@ final class BookOasisWeb {
                 publisher: (o["publisher"] as? String) ?? "",
                 booksCount: Self.int(o, "has_books_count", "book_count") ?? 1,
                 isFavorite: Self.boolVal(o, "is_favorite"),
-                coverImage: o["cover_image"] as? String
+                coverImage: Self.coverPath(o["cover_image"] as? String)
             )
         }
         let hasMore = Self.boolVal(obj, "has_more")
@@ -548,7 +570,7 @@ final class BookOasisWeb {
             pagesRead: Self.int(o, "pages_read", "page_idx") ?? 0,
             isCompleted: Self.boolVal(o, "is_completed"),
             isFavorite: Self.boolVal(o, "is_favorite"),
-            coverImage: o["cover_image"] as? String,
+            coverImage: Self.coverPath(o["cover_image"] as? String),
             lastReadAt: o["last_read_at"] as? String
         )
     }
