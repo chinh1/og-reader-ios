@@ -470,6 +470,12 @@ struct LibraryView: View {
             Button("새 컬렉션...") { showCreateCollection = true }
         }
         Divider()
+        Button {
+            selecting = true
+            selectedIds.insert(book.id)
+        } label: {
+            Label("여러 권 선택 (체크 삭제)", systemImage: "checkmark.circle")
+        }
         Button(role: .destructive) {
             BookStore.shared.removeFromLibrary(bookId: book.id, keepAnnotations: true)
         } label: {
