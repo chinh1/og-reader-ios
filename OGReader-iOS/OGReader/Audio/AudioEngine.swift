@@ -718,7 +718,10 @@ final class AudioPlaybackManager {
                             throw URLError(.badURL)
                         }
                         let cookies = web.cookiesForStreaming(url: streamURL)
-                        let asset = AVURLAsset(url: streamURL, options: [AVURLAssetHTTPCookiesKey: cookies])
+                        let asset = AVURLAsset(url: streamURL, options: [
+                            AVURLAssetHTTPCookiesKey: cookies,
+                            AVURLAssetPreferPreciseDurationAndTimingKey: false
+                        ])
                         item = AVPlayerItem(asset: asset)
                     }
                 } else {
@@ -737,7 +740,8 @@ final class AudioPlaybackManager {
                     self.player = p
                     self.attachObservers(to: p, item: item, trackIndex: index, seekSec: sec, autoPlay: autoPlay, canFallbackToTemp: !forceTempFile)
                     if sec > 0 {
-                        p.seek(to: CMTime(seconds: sec, preferredTimescale: 600))
+                        let tol = CMTime(seconds: 2, preferredTimescale: 600)
+                        p.seek(to: CMTime(seconds: sec, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
                     }
                     if autoPlay {
                         p.playImmediately(atRate: self.rate)
