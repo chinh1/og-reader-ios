@@ -753,20 +753,28 @@ final class BookOasisStreamPageCache {
         return nil
     }
 
+    private func beginInFlight(_ k: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if inFlight.contains(k) { return false }
+        inFlight.insert(k)
+        return true
+    }
+
+    private func endInFlight(_ k: String) {
+        lock.lock()
+        inFlight.remove(k)
+        lock.unlock()
+    }
+
     func prefetch(target: BookOasisStreamTarget, from: Int, count: Int, total: Int) {
         for p in from..<min(total, from + count) where p >= 0 {
             let k = key(target: target, page: p)
             if cache.object(forKey: k as NSString) != nil { continue }
-            lock.lock()
-            let busy = inFlight.contains(k)
-            if !busy { inFlight.insert(k) }
-            lock.unlock()
-            if busy { continue }
+            guard beginInFlight(k) else { continue }
             Task {
                 _ = await load(target: target, page: p)
-                lock.lock()
-                inFlight.remove(k)
-                lock.unlock()
+                endInFlight(k)
             }
         }
     }

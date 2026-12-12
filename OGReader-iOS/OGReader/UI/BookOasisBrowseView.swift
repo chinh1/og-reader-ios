@@ -519,72 +519,7 @@ struct BookOasisSeriesDetailView: View {
     var body: some View {
         List {
             ForEach(books) { b in
-                let oid = BookOasisSyncHelper.opdsId(serverId: server.id, dbType: dbType, bookId: b.id)
-                let downloaded = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) != nil
-                Button {
-                    if AppSettings.shared.bookOasisStreamMode, BookOasisSyncHelper.canStreamDirectly(b) {
-                        streamingTarget = BookOasisStreamTarget(server: server, dbType: dbType, book: b)
-                    } else {
-                        busyBookId = b.id
-                        BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b) { err in
-                            busyBookId = nil
-                            if let err { errorMsg = err }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 12) {
-                        BookOasisCoverImage(web: web, path: b.coverImage, title: b.displayTitle)
-                            .frame(width: 52)
-                            .modifier(BookOasisZoomSource(id: "bo_\(b.id)", namespace: detailNamespace))
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(b.displayTitle)
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .lineLimit(2)
-                            HStack(spacing: 6) {
-                                Text(b.fileFormat.uppercased())
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.secondary.opacity(0.14), in: Capsule())
-                                if b.totalPages > 0 {
-                                    Text("\(b.pagesRead) / \(b.totalPages)쪽 (\(Int(b.progressRatio * 100))%)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            if b.progressRatio > 0 {
-                                ProgressView(value: Double(b.progressRatio))
-                                    .tint(Color(red: 0.12, green: 0.31, blue: 0.24))
-                            }
-                        }
-                        Spacer()
-                        if busyBookId == b.id {
-                            ProgressView()
-                        } else if downloaded {
-                            Image(systemName: "book.fill")
-                                .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
-                        } else if AppSettings.shared.bookOasisStreamMode && BookOasisSyncHelper.canStreamDirectly(b) {
-                            Image(systemName: "play.circle")
-                                .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
-                        } else {
-                            Image(systemName: "arrow.down.circle")
-                                .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .contextMenu {
-                    Button {
-                        busyBookId = b.id
-                        BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b, forceDownload: true) { err in
-                            busyBookId = nil
-                            if let err { errorMsg = err }
-                        }
-                    } label: {
-                        Label("기기에 다운로드 후 열기", systemImage: "arrow.down.circle")
-                    }
-                }
+                bookRow(b)
             }
         }
         .navigationTitle(series.seriesName)
@@ -610,33 +545,102 @@ struct BookOasisSeriesDetailView: View {
         }
         .task {
             isFavorite = series.isFavorite
-            loading = true
-            defer { loading = false }
-            do {
-                books = try await web.mediaDetail(dbType: dbType, series: series.seriesName, libraryId: String(series.libraryId))
-            } catch {
-                if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
-                    errorMsg = error.localizedDescription
-                }
-            }
+            await loadBooks()
         }
         .fullScreenCover(item: $streamingTarget) { target in
             streamDestination(for: target)
         }
         .onChange(of: streamingTarget?.id) { oldVal, newVal in
             if oldVal != nil && newVal == nil {
-                Task { await refreshHistory() }
-            }
-        }
-        .onAppear {
-            if !history.isEmpty {
-                Task { await refreshHistory() }
+                Task { await loadBooks() }
             }
         }
         .alert("알림", isPresented: Binding(get: { errorMsg != nil }, set: { if !$0 { errorMsg = nil } })) {
             Button("확인", role: .cancel) {}
         } message: {
             Text(errorMsg ?? "")
+        }
+    }
+
+    private func loadBooks() async {
+        loading = books.isEmpty
+        defer { loading = false }
+        do {
+            books = try await web.mediaDetail(dbType: dbType, series: series.seriesName, libraryId: String(series.libraryId))
+        } catch {
+            if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
+                errorMsg = error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bookRow(_ b: BookOasisBook) -> some View {
+        let oid = BookOasisSyncHelper.opdsId(serverId: server.id, dbType: dbType, bookId: b.id)
+        let downloaded = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) != nil
+        Button {
+            if AppSettings.shared.bookOasisStreamMode, BookOasisSyncHelper.canStreamDirectly(b) {
+                streamingTarget = BookOasisStreamTarget(server: server, dbType: dbType, book: b)
+            } else {
+                busyBookId = b.id
+                BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b) { err in
+                    busyBookId = nil
+                    if let err { errorMsg = err }
+                }
+            }
+        } label: {
+            HStack(spacing: 12) {
+                BookOasisCoverImage(web: web, path: b.coverImage, title: b.displayTitle)
+                    .frame(width: 52)
+                    .modifier(BookOasisZoomSource(id: "bo_\(b.id)", namespace: detailNamespace))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(b.displayTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    HStack(spacing: 6) {
+                        Text(b.fileFormat.uppercased())
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.secondary.opacity(0.14), in: Capsule())
+                        if b.totalPages > 0 {
+                            Text("\(b.pagesRead) / \(b.totalPages)쪽 (\(Int(b.progressRatio * 100))%)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if b.progressRatio > 0 {
+                        ProgressView(value: Double(b.progressRatio))
+                            .tint(Color(red: 0.12, green: 0.31, blue: 0.24))
+                    }
+                }
+                Spacer()
+                if busyBookId == b.id {
+                    ProgressView()
+                } else if downloaded {
+                    Image(systemName: "book.fill")
+                        .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
+                } else if AppSettings.shared.bookOasisStreamMode && BookOasisSyncHelper.canStreamDirectly(b) {
+                    Image(systemName: "play.circle")
+                        .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
+                } else {
+                    Image(systemName: "arrow.down.circle")
+                        .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
+                }
+            }
+            .padding(.vertical, 4)
+        }
+        .contextMenu {
+            Button {
+                busyBookId = b.id
+                BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b, forceDownload: true) { err in
+                    busyBookId = nil
+                    if let err { errorMsg = err }
+                }
+            } label: {
+                Label("기기에 다운로드 후 열기", systemImage: "arrow.down.circle")
+            }
         }
     }
 
