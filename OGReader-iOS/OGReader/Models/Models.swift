@@ -982,3 +982,17 @@ struct BookOasisStreamTarget: Identifiable, Hashable {
     let dbType: String
     let book: BookOasisBook
 }
+
+struct BookOasisVideo: Identifiable, Hashable {
+    let id: Int
+    let title: String
+    let libraryId: Int?
+    let episodeCount: Int
+    var coverPath: String { "/api/media/videos/\(id)/cover" }
+}
+
+struct BookOasisVideoEpisode: Identifiable, Hashable {
+    let id: Int
+    let title: String
+    let duration: Double
+}

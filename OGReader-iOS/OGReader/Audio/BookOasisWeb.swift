@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 
 final class BookOasisWeb {
@@ -640,6 +641,63 @@ final class BookOasisWeb {
             coverImage: Self.coverPath(o["cover_image"] as? String),
             lastReadAt: o["last_read_at"] as? String
         )
+    }
+
+    // MARK: - BookOasis Video Course API
+
+    func videoLibraries() async throws -> [BookOasisLibrary] {
+        try await mediaLibraries(dbType: "video")
+    }
+
+    func videos(libraryId: Int) async throws -> [BookOasisVideo] {
+        let obj = try await getJSON("/api/media/videos", params: ["library_id": String(libraryId)])
+        let arr = (obj["videos"] as? [[String: Any]]) ?? []
+        return arr.compactMap { o in
+            guard let id = Self.int(o, "id") else { return nil }
+            return BookOasisVideo(
+                id: id,
+                title: (o["title"] as? String) ?? "강좌 \(id)",
+                libraryId: Self.int(o, "library_id") ?? libraryId,
+                episodeCount: Self.int(o, "episode_count", "episodes_count") ?? 0
+            )
+        }
+    }
+
+    func videoDetail(vid: Int) async throws -> [BookOasisVideoEpisode] {
+        let obj = try await getJSON("/api/media/videos/\(vid)")
+        let arr = (obj["episodes"] as? [[String: Any]]) ?? []
+        return arr.compactMap { o in
+            guard let id = Self.int(o, "id") else { return nil }
+            return BookOasisVideoEpisode(
+                id: id,
+                title: (o["title"] as? String) ?? (o["filename"] as? String) ?? "에피소드 \(id)",
+                duration: Self.dbl(o, "duration") ?? 0
+            )
+        }
+    }
+
+    func videoStreamAsset(vid: Int, episodeId: Int) async throws -> AVURLAsset {
+        try await ensureLogin()
+        guard let url = URL(string: absolute("/api/media/videos/\(vid)/episodes/\(episodeId)/stream")) else {
+            throw URLError(.badURL)
+        }
+        let cookies = cookiesForStreaming(url: url)
+        return AVURLAsset(url: url, options: [AVURLAssetHTTPCookiesKey: cookies])
+    }
+
+    func getVideoProgress(vid: Int) async -> (episodeId: Int?, currentTime: Double) {
+        guard let obj = try? await getJSON("/api/media/videos/\(vid)/progress") else { return (nil, 0) }
+        let p = (obj["progress"] as? [String: Any]) ?? obj
+        return (Self.int(p, "current_episode_id", "episode_id"), Self.dbl(p, "current_time") ?? 0)
+    }
+
+    func saveVideoProgress(vid: Int, episodeId: Int, currentTime: Double, completed: Bool = false) async {
+        _ = try? await postJSON("/api/media/videos/\(vid)/progress", body: [
+            "current_episode_id": episodeId,
+            "current_time": max(0, currentTime),
+            "playback_rate": 1.0,
+            "is_completed": completed
+        ])
     }
 }
 

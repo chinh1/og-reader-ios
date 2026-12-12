@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 import UIKit
 
@@ -220,6 +221,50 @@ struct BookOasisBrowseView: View {
     private var web: BookOasisWeb { BookOasisWeb.of(server: server) }
 
     var body: some View {
+        Group {
+            if dbType == "audiobook" {
+                AudiobookCatalogScreen(server: server)
+            } else if dbType == "video" {
+                BookOasisVideoBrowseContent(server: server)
+            } else {
+                booksContent
+            }
+        }
+        .navigationTitle(server.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if dbType == "general" || dbType == "adult" {
+                        Toggle("실시간 스트리밍 (저장 안 함)", isOn: Binding(
+                            get: { AppSettings.shared.bookOasisStreamMode },
+                            set: { AppSettings.shared.bookOasisStreamMode = $0 }
+                        ))
+                        Divider()
+                    }
+                    Picker("보관함", selection: $dbType) {
+                        Text("일반 도서").tag("general")
+                        Text("성인 도서").tag("adult")
+                        Text("오디오북").tag("audiobook")
+                        Text("영상 강좌").tag("video")
+                    }
+                    if dbType == "general" || dbType == "adult" {
+                        Divider()
+                        Picker("정렬", selection: $sort) {
+                            Text("최근 추가순").tag("date_desc")
+                            Text("제목순 (가나다)").tag("title_asc")
+                            Text("제목 역순").tag("title_desc")
+                            Text("오래된순").tag("date_asc")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                }
+            }
+        }
+    }
+
+    private var booksContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 categoryChips
@@ -232,8 +277,6 @@ struct BookOasisBrowseView: View {
             }
             .padding(.vertical, 10)
         }
-        .navigationTitle(server.name)
-        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $searchText, prompt: "시리즈 · 책 · 작가 검색")
         .onSubmit(of: .search) {
             activeQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -243,30 +286,6 @@ struct BookOasisBrowseView: View {
             if val.isEmpty && !activeQuery.isEmpty {
                 activeQuery = ""
                 Task { await reloadAll() }
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Toggle("실시간 스트리밍 (저장 안 함)", isOn: Binding(
-                        get: { AppSettings.shared.bookOasisStreamMode },
-                        set: { AppSettings.shared.bookOasisStreamMode = $0 }
-                    ))
-                    Divider()
-                    Picker("보관함", selection: $dbType) {
-                        Text("일반 보관함").tag("general")
-                        Text("성인 보관함").tag("adult")
-                    }
-                    Divider()
-                    Picker("정렬", selection: $sort) {
-                        Text("최근 추가순").tag("date_desc")
-                        Text("제목순 (가나다)").tag("title_asc")
-                        Text("제목 역순").tag("title_desc")
-                        Text("오래된순").tag("date_asc")
-                    }
-                } label: {
-                    Image(systemName: "line.3.horizontal.decrease.circle")
-                }
             }
         }
         .fullScreenCover(item: $streamingTarget) { target in
@@ -282,9 +301,11 @@ struct BookOasisBrowseView: View {
                 Task { await refreshHistory() }
             }
         }
-        .onChange(of: dbType) { _, _ in
-            selectedLibraryId = "home"
-            Task { await loadInitial() }
+        .onChange(of: dbType) { _, val in
+            if val == "general" || val == "adult" {
+                selectedLibraryId = "home"
+                Task { await loadInitial() }
+            }
         }
         .onChange(of: sort) { _, _ in
             Task { await reloadAll() }
@@ -725,6 +746,299 @@ private struct BookOasisZoomSource: ViewModifier {
             content.matchedTransitionSource(id: id, in: namespace)
         } else {
             content
+        }
+    }
+}
+
+struct BookOasisVideoBrowseContent: View {
+    let server: Server
+
+    @State private var libraries: [BookOasisLibrary] = []
+    @State private var selectedLibId: Int?
+    @State private var videos: [BookOasisVideo] = []
+    @State private var loading = false
+    @State private var errorMsg: String?
+
+    private var web: BookOasisWeb { BookOasisWeb.of(server: server) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if !libraries.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(libraries) { lib in
+                                let selected = (selectedLibId == lib.id)
+                                Button {
+                                    selectedLibId = lib.id
+                                    Task { await loadVideos(libId: lib.id) }
+                                } label: {
+                                    Text(lib.name)
+                                        .font(.subheadline.weight(selected ? .semibold : .regular))
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background(selected ? Color(red: 0.12, green: 0.31, blue: 0.24) : Color.secondary.opacity(0.12))
+                                        .foregroundStyle(selected ? .white : .primary)
+                                        .clipShape(Capsule())
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+
+                if videos.isEmpty && !loading {
+                    Text("표시할 영상 강좌가 없습니다.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 24)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 12, alignment: .top)], spacing: 16) {
+                        ForEach(videos) { v in
+                            NavigationLink {
+                                BookOasisVideoDetailView(server: server, video: v)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ZStack(alignment: .topTrailing) {
+                                        BookOasisCoverImage(web: web, path: v.coverPath, title: v.title)
+                                        if v.episodeCount > 0 {
+                                            Text("\(v.episodeCount)화")
+                                                .font(.caption2.bold())
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(.ultraThinMaterial, in: Capsule())
+                                                .padding(5)
+                                        }
+                                    }
+                                    Text(v.title)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+            .padding(.vertical, 10)
+        }
+        .overlay {
+            if loading && videos.isEmpty {
+                ProgressView("영상 목록 불러오는 중...")
+            }
+        }
+        .task {
+            if libraries.isEmpty {
+                await loadInitial()
+            }
+        }
+        .alert("알림", isPresented: Binding(get: { errorMsg != nil }, set: { if !$0 { errorMsg = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(errorMsg ?? "")
+        }
+    }
+
+    private func loadInitial() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let libs = try await web.videoLibraries()
+            libraries = libs
+            if let first = libs.first {
+                selectedLibId = first.id
+                videos = try await web.videos(libraryId: first.id)
+            }
+        } catch {
+            if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
+                errorMsg = error.localizedDescription
+            }
+        }
+    }
+
+    private func loadVideos(libId: Int) async {
+        loading = true
+        defer { loading = false }
+        do {
+            videos = try await web.videos(libraryId: libId)
+        } catch {
+            if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
+                errorMsg = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct BookOasisVideoDetailView: View {
+    let server: Server
+    let video: BookOasisVideo
+
+    @State private var episodes: [BookOasisVideoEpisode] = []
+    @State private var lastEpisodeId: Int?
+    @State private var lastTime: Double = 0
+    @State private var playingEpisode: BookOasisVideoEpisode?
+    @State private var playingStartSec: Double = 0
+    @State private var loading = false
+    @State private var errorMsg: String?
+
+    private var web: BookOasisWeb { BookOasisWeb.of(server: server) }
+
+    var body: some View {
+        List {
+            ForEach(episodes) { ep in
+                Button {
+                    playingStartSec = (ep.id == lastEpisodeId) ? lastTime : 0
+                    playingEpisode = ep
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: ep.id == lastEpisodeId ? "play.circle.fill" : "play.circle")
+                            .font(.title3)
+                            .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(ep.title)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            if ep.id == lastEpisodeId && lastTime > 0 {
+                                Text("이어보기 \(formatSec(lastTime))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        .navigationTitle(video.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .overlay {
+            if loading && episodes.isEmpty {
+                ProgressView("불러오는 중...")
+            }
+        }
+        .task {
+            loading = true
+            defer { loading = false }
+            do {
+                async let epsTask = web.videoDetail(vid: video.id)
+                async let progTask = web.getVideoProgress(vid: video.id)
+                let (eps, prog) = try await (epsTask, progTask)
+                episodes = eps
+                lastEpisodeId = prog.episodeId
+                lastTime = prog.currentTime
+            } catch {
+                if !(error is CancellationError) && (error as? URLError)?.code != .cancelled {
+                    errorMsg = error.localizedDescription
+                }
+            }
+        }
+        .fullScreenCover(item: $playingEpisode) { ep in
+            BookOasisVideoPlayerSheet(
+                server: server,
+                videoId: video.id,
+                episode: ep,
+                startSec: playingStartSec
+            ) { savedSec in
+                lastEpisodeId = ep.id
+                lastTime = savedSec
+            }
+        }
+        .alert("알림", isPresented: Binding(get: { errorMsg != nil }, set: { if !$0 { errorMsg = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(errorMsg ?? "")
+        }
+    }
+
+    private func formatSec(_ s: Double) -> String {
+        let sec = max(0, Int(s))
+        let h = sec / 3600
+        let m = (sec % 3600) / 60
+        let r = sec % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, r) : String(format: "%d:%02d", m, r)
+    }
+}
+
+private struct BookOasisVideoPlayerSheet: View {
+    let server: Server
+    let videoId: Int
+    let episode: BookOasisVideoEpisode
+    let startSec: Double
+    let onSaved: (Double) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer?
+    @State private var errorMsg: String?
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            if let player {
+                AVPlayerControllerView(player: player)
+                    .ignoresSafeArea()
+            } else if let errorMsg {
+                VStack(spacing: 12) {
+                    Text(errorMsg).foregroundStyle(.white)
+                    Button("닫기") { dismiss() }.buttonStyle(.borderedProminent)
+                }
+            } else {
+                ProgressView("영상 불러오는 중...")
+                    .tint(.white)
+            }
+            Button {
+                closeAndSave()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding()
+            }
+        }
+        .task {
+            do {
+                let asset = try await BookOasisWeb.of(server: server).videoStreamAsset(vid: videoId, episodeId: episode.id)
+                let item = AVPlayerItem(asset: asset)
+                let p = AVPlayer(playerItem: item)
+                if startSec > 1 {
+                    await p.seek(to: CMTime(seconds: startSec, preferredTimescale: 600))
+                }
+                player = p
+                p.play()
+            } catch {
+                errorMsg = error.localizedDescription
+            }
+        }
+    }
+
+    private func closeAndSave() {
+        let cur = player?.currentTime().seconds ?? startSec
+        player?.pause()
+        let saved = cur.isFinite ? max(0, cur) : startSec
+        onSaved(saved)
+        Task {
+            await BookOasisWeb.of(server: server).saveVideoProgress(vid: videoId, episodeId: episode.id, currentTime: saved)
+        }
+        dismiss()
+    }
+}
+
+private struct AVPlayerControllerView: UIViewControllerRepresentable {
+    let player: AVPlayer
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let vc = AVPlayerViewController()
+        vc.player = player
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+        if uiViewController.player !== player {
+            uiViewController.player = player
         }
     }
 }
