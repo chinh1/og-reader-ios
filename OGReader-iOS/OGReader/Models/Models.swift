@@ -565,7 +565,7 @@ enum ComicMode: String, Codable, CaseIterable {
 }
 
 enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
-    case auto, paper, white, sepia, gray, green, pink, night, navy, black, eink
+    case auto, paper, chalk, white, sepia, gray, green, pink, night, navy, black, eink
 
     var id: String { rawValue }
 
@@ -573,6 +573,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .auto: return "자동"
         case .paper: return "종이"
+        case .chalk: return "초크"
         case .white: return "흰색"
         case .sepia: return "세피아"
         case .gray: return "회색"
@@ -595,6 +596,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
     var bgHex: UInt32 {
         switch self {
         case .auto, .paper: return 0xF7F3EB
+        case .chalk: return 0xF3F3F5
         case .white, .eink: return 0xFFFFFF
         case .sepia: return 0xF2E7D3
         case .gray: return 0xECECE8
@@ -609,6 +611,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
     var fgHex: UInt32 {
         switch self {
         case .auto, .paper: return 0x26211B
+        case .chalk: return 0x18181B
         case .white: return 0x1D1D1F
         case .sepia: return 0x3D2E1E
         case .gray: return 0x262624
@@ -624,6 +627,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
     var mutedHex: UInt32 {
         switch self {
         case .auto, .paper: return 0x7A7062
+        case .chalk: return 0x71717A
         case .white: return 0x6E6E73
         case .sepia: return 0x7E6A4D
         case .gray: return 0x6D6D69
@@ -639,6 +643,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
     var accentHex: UInt32 {
         switch self {
         case .auto, .paper, .white, .green: return 0x2A5B4D
+        case .chalk: return 0x27272A
         case .sepia: return 0x7D4F20
         case .gray: return 0x3C526E
         case .pink: return 0xA8405A
@@ -651,6 +656,7 @@ enum ReaderTheme: String, Codable, CaseIterable, Identifiable {
     var ruleHex: UInt32 {
         switch self {
         case .auto, .paper: return 0xE5DDD0
+        case .chalk: return 0xE4E4E7
         case .white: return 0xE5E5E7
         case .sepia: return 0xDFCEB0
         case .gray: return 0xD6D6D2
