@@ -701,15 +701,22 @@ final class AudioPlaybackManager {
                     item = AVPlayerItem(url: URL(fileURLWithPath: localPath))
                 } else if let uriStr = track.uri, let u = URL(string: uriStr) {
                     item = AVPlayerItem(url: u)
+                } else if let cached = Self.cachedTrackURL(bookId: book.id, trackId: track.id) {
+                    await MainActor.run { self.statusNote = nil }
+                    item = AVPlayerItem(url: cached)
                 } else if let web {
                     let streamPath = "/api/media/audiobooks/\(book.id)/tracks/\(track.id)/stream"
                     if forceTempFile {
                         await MainActor.run {
-                            if self.statusNote == nil { self.statusNote = "오디오 파일 받아서 재생 중..." }
+                            if self.statusNote == nil { self.statusNote = "오디오 파일 수신 중..." }
                         }
                         let tmpFile = try await web.downloadToTemp(streamPath, trackId: track.id)
-                        await MainActor.run { self.tempDecryptedURL = tmpFile }
-                        item = AVPlayerItem(url: tmpFile)
+                        let cached = Self.storeTrackCache(from: tmpFile, bookId: book.id, trackId: track.id) ?? tmpFile
+                        await MainActor.run {
+                            if cached == tmpFile { self.tempDecryptedURL = tmpFile }
+                            self.statusNote = nil
+                        }
+                        item = AVPlayerItem(url: cached)
                     } else {
                         await MainActor.run { self.statusNote = "스트리밍 연결 중..." }
                         try await web.ensureLogin()
@@ -748,6 +755,15 @@ final class AudioPlaybackManager {
                         self.playing = true
                     }
                     self.updateNowPlaying()
+                    if !forceTempFile && self.web != nil {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self, weak item] in
+                            guard let self, let item, self.playGeneration == gen else { return }
+                            if item.status != .readyToPlay {
+                                self.statusNote = "빠른 파일 수신으로 전환 중..."
+                                self.loadAndPlay(track: index, atSeconds: sec, autoPlay: autoPlay, forceTempFile: true)
+                            }
+                        }
+                    }
                 }
             } catch {
                 await MainActor.run {
@@ -757,6 +773,55 @@ final class AudioPlaybackManager {
                 }
             }
         }
+    }
+
+    private static func cacheDir() -> URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("og_audio_cache", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private static func cachedTrackURL(bookId: Int, trackId: Int) -> URL? {
+        let prefix = "track_\(bookId)_\(trackId)."
+        let dir = cacheDir()
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return nil }
+        return files.first { $0.lastPathComponent.hasPrefix(prefix) }
+    }
+
+    private static func storeTrackCache(from tmp: URL, bookId: Int, trackId: Int) -> URL? {
+        let dir = cacheDir()
+        let ext = tmp.pathExtension.isEmpty ? "mp3" : tmp.pathExtension
+        let dest = dir.appendingPathComponent("track_\(bookId)_\(trackId).\(ext)")
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try FileManager.default.moveItem(at: tmp, to: dest)
+        } catch {
+            return nil
+        }
+        if let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]) {
+            var total: Int64 = 0
+            var entries: [(url: URL, size: Int64, date: Date)] = []
+            for u in items {
+                let rv = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let sz = Int64(rv?.fileSize ?? 0)
+                total += sz
+                entries.append((u, sz, rv?.contentModificationDate ?? .distantPast))
+            }
+            if total > 150 * 1024 * 1024 {
+                for e in entries.sorted(by: { $0.date < $1.date }) {
+                    if total <= 100 * 1024 * 1024 { break }
+                    if e.url != dest {
+                        try? FileManager.default.removeItem(at: e.url)
+                        total -= e.size
+                    }
+                }
+            }
+        }
+        return dest
     }
 
     private static func describeError(_ err: Error?) -> String {
