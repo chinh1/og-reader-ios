@@ -505,11 +505,39 @@ final class BookOasisWeb {
     }
 
     func streamComicPageData(dbType: String = "general", bookId: Int, page: Int) async throws -> Data {
-        try await bytes("/api/media/stream?book_id=\(bookId)&page=\(max(0, page))&type=\(dbType)")
+        try await bytes("/api/media/stream?book_id=\(bookId)&page_idx=\(max(0, page))&db_type=\(dbType)")
     }
 
-    func streamPdfData(dbType: String = "general", bookId: Int) async throws -> Data {
-        try await bytes("/api/media/pdf?id=\(bookId)&type=\(dbType)")
+    func streamPdfToTemp(dbType: String = "general", bookId: Int) async throws -> URL {
+        try await ensureLogin()
+        guard let url = URL(string: absolute("/api/media/pdf?book_id=\(bookId)&db_type=\(dbType)")) else {
+            throw URLError(.badURL)
+        }
+        func fetchOnce() async throws -> (URL, HTTPURLResponse) {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 180
+            let (tmp, resp) = try await session.download(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                try? FileManager.default.removeItem(at: tmp)
+                throw HttpError(statusCode: 0, message: "PDF 응답 없음")
+            }
+            return (tmp, http)
+        }
+        var (tmp, http) = try await fetchOnce()
+        let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if http.statusCode == 401 || ct.contains("text/html") {
+            try? FileManager.default.removeItem(at: tmp)
+            try await relogin()
+            (tmp, http) = try await fetchOnce()
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at: tmp)
+            throw HttpError(statusCode: http.statusCode, message: "PDF 불러오기 오류 (\(http.statusCode))")
+        }
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("bo_pdf_\(bookId)_\(UUID().uuidString.prefix(6)).pdf")
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.moveItem(at: tmp, to: dest)
+        return dest
     }
 
     func downloadBookToTemp(dbType: String = "general", bookId: Int, format: String, title: String) async throws -> URL {

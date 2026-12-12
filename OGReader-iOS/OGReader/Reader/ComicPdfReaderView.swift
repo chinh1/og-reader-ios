@@ -19,6 +19,8 @@ struct ComicPdfReaderView: View {
     @State private var showAa = false
     @State private var showBookmarks = false
     @State private var toastMsg: String?
+    @State private var streamError: String?
+    @State private var streamPdfTempURL: URL?
 
     @State private var lastActive = Date()
     @State private var timer: Timer?
@@ -87,6 +89,18 @@ struct ComicPdfReaderView: View {
                 }
             } else if comicPkg != nil || (streamTarget != nil && !isPdfMode) {
                 comicContent
+            } else if let streamError {
+                VStack(spacing: 12) {
+                    Text(streamError)
+                        .font(.subheadline)
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                    Button("닫기") {
+                        if let onClose { onClose() } else { dismiss() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding()
             } else {
                 ProgressView("불러오는 중...")
                     .tint(.white)
@@ -364,13 +378,21 @@ struct ComicPdfReaderView: View {
             currentPage = min(max(0, target.book.pagesRead), max(0, totalPages - 1))
             if target.book.fileFormat.lowercased() == "pdf" {
                 Task {
-                    if let data = try? await BookOasisWeb.of(server: target.server).streamPdfData(dbType: target.dbType, bookId: target.book.id),
-                       let doc = PDFDocument(data: data) {
-                        await MainActor.run {
-                            self.pdfDoc = doc
-                            self.totalPages = max(1, doc.pageCount)
-                            self.currentPage = min(max(0, self.currentPage), max(0, self.totalPages - 1))
+                    do {
+                        let tmpURL = try await BookOasisWeb.of(server: target.server).streamPdfToTemp(dbType: target.dbType, bookId: target.book.id)
+                        if let doc = PDFDocument(url: tmpURL) {
+                            await MainActor.run {
+                                self.streamPdfTempURL = tmpURL
+                                self.pdfDoc = doc
+                                self.totalPages = max(1, doc.pageCount)
+                                self.currentPage = min(max(0, self.currentPage), max(0, self.totalPages - 1))
+                            }
+                        } else {
+                            try? FileManager.default.removeItem(at: tmpURL)
+                            await MainActor.run { self.streamError = "PDF 문서를 열 수 없습니다." }
                         }
+                    } catch {
+                        await MainActor.run { self.streamError = "PDF 불러오기 실패: \(error.localizedDescription)" }
                     }
                 }
             }
@@ -423,6 +445,10 @@ struct ComicPdfReaderView: View {
         timer = nil
         UIApplication.shared.isIdleTimerDisabled = false
         savePosition(page: currentPage)
+        if let tmp = streamPdfTempURL {
+            try? FileManager.default.removeItem(at: tmp)
+            streamPdfTempURL = nil
+        }
         if let target = streamTarget {
             let page = currentPage
             let tot = max(1, totalPages)
