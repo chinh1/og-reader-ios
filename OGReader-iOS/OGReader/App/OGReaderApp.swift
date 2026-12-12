@@ -85,7 +85,28 @@ struct OGReaderApp: App {
     @ViewBuilder
     private func readerDestination(for book: BookEntity) -> some View {
         let content = Group {
-            if book.isComic || book.isPdf {
+            if let src = book.sourceUrl, src.hasPrefix("bookoasis-stream://"),
+               let bo = BookOasisSyncHelper.parse(book.opdsId),
+               let srv = ServerSettings.shared.get(bo.serverId) {
+                let raw = String(src.dropFirst("bookoasis-stream://".count)).split(separator: "/")
+                let fmt = raw.first.map(String.init) ?? (book.isPdf ? "pdf" : "zip")
+                let tot = raw.dropFirst().first.flatMap { Int($0) } ?? 0
+                let boBook = BookOasisBook(
+                    id: bo.bookId,
+                    title: book.title,
+                    titleAlias: nil,
+                    seriesName: book.author,
+                    libraryId: nil,
+                    fileFormat: fmt,
+                    totalPages: tot,
+                    pagesRead: book.spineIndex,
+                    isCompleted: book.isFinished,
+                    isFavorite: false,
+                    coverImage: nil,
+                    lastReadAt: nil
+                )
+                ComicPdfReaderView(streamTarget: BookOasisStreamTarget(server: srv, dbType: bo.dbType, book: boBook))
+            } else if book.isComic || book.isPdf {
                 ComicPdfReaderView(bookId: book.id)
             } else {
                 EpubReaderView(bookId: book.id)

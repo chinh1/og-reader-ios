@@ -386,6 +386,10 @@ struct ComicPdfReaderView: View {
     private func setup() {
         if AppSettings.shared.keepScreenOn { UIApplication.shared.isIdleTimerDisabled = true }
         if let target = streamTarget {
+            let oid = BookOasisSyncHelper.opdsId(serverId: target.server.id, dbType: target.dbType, bookId: target.book.id)
+            if let localBook = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) {
+                AppSettings.shared.lastOpenBookId = localBook.id
+            }
             totalPages = max(1, target.book.totalPages)
             currentPage = min(max(0, target.book.pagesRead), max(0, totalPages - 1))
             if target.book.fileFormat.lowercased() == "pdf" {
@@ -524,6 +528,14 @@ struct ComicPdfReaderView: View {
     private func savePosition(page: Int) {
         if let target = streamTarget {
             let tot = max(1, totalPages)
+            let oid = BookOasisSyncHelper.opdsId(serverId: target.server.id, dbType: target.dbType, bookId: target.book.id)
+            let prog = min(1, Float(page + 1) / Float(tot))
+            if let localBook = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) {
+                let id = localBook.id
+                Self.saveQueue.async {
+                    AppDatabase.shared.savePosition(bookId: id, spineIndex: page, fraction: 0, progress: prog)
+                }
+            }
             Task {
                 await BookOasisWeb.of(server: target.server).saveProgress(
                     dbType: target.dbType,

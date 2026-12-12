@@ -521,6 +521,10 @@ struct LibraryView: View {
             return
         }
 
+        if book.sourceUrl?.hasPrefix("bookoasis-stream://") == true {
+            openingBook = book
+            return
+        }
         if !BookStore.shared.hasBookFiles(book.id), let src = book.sourceUrl {
             DownloadManager.shared.enqueueBook(
                 url: src, title: book.title, author: book.author, opdsId: book.opdsId,
@@ -641,6 +645,14 @@ private struct BookTileView: View {
                                 .font(.title3)
                                 .foregroundStyle(isSelected ? Color.accentColor : Color.white)
                                 .padding(7)
+                        } else if book.sourceUrl?.hasPrefix("bookoasis-stream://") == true {
+                            Text("실시간")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background(Color(red: 0.12, green: 0.31, blue: 0.24).opacity(0.9), in: Capsule())
+                                .padding(6)
                         } else if !isDownloaded {
                             Image(systemName: "arrow.down")
                                 .font(.system(size: 11, weight: .semibold))

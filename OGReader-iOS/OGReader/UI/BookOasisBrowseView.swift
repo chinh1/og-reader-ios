@@ -81,6 +81,64 @@ enum BookOasisSyncHelper {
         return ["pdf", "zip", "cbz", "cbr", "rar", "imgdir"].contains(fmt)
     }
 
+    static func registerStreamBook(server: Server, dbType: String, book: BookOasisBook) {
+        let oid = opdsId(serverId: server.id, dbType: dbType, bookId: book.id)
+        if let existing = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) {
+            if BookStore.shared.hasBookFiles(existing.id) { return }
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            var updated = existing
+            updated.lastReadAt = nowMs
+            if book.totalPages > 0 {
+                updated.sourceUrl = "bookoasis-stream://\(book.fileFormat.lowercased())/\(book.totalPages)"
+            }
+            AppDatabase.shared.upsertBook(updated)
+            return
+        }
+        let bid = UUID().uuidString
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let fmt = book.fileFormat.lowercased() == "pdf" ? BookFormat.pdf : BookFormat.cbz
+        let originJson: String? = {
+            let ori = BookOrigin(type: "bookoasis", serverId: server.id, title: book.seriesName ?? server.name)
+            guard let d = try? JSONEncoder().encode(ori) else { return nil }
+            return String(data: d, encoding: .utf8)
+        }()
+        let entity = BookEntity(
+            id: bid,
+            title: book.displayTitle,
+            author: book.seriesName,
+            language: nil,
+            identifier: nil,
+            addedAt: nowMs,
+            lastReadAt: nowMs,
+            finishedAt: book.isCompleted ? nowMs : nil,
+            spineIndex: max(0, book.pagesRead),
+            chapterFraction: 0,
+            progress: book.progressRatio,
+            sourceUrl: "bookoasis-stream://\(book.fileFormat.lowercased())/\(max(0, book.totalPages))",
+            opdsId: oid,
+            fileBytes: 0,
+            hasCover: false,
+            format: fmt,
+            pinned: false,
+            kosyncDoc: nil,
+            origin: originJson
+        )
+        AppDatabase.shared.upsertBook(entity)
+        if let cov = book.coverImage, !cov.isEmpty {
+            let web = BookOasisWeb.of(server: server)
+            Task {
+                if let data = try? await web.bytes(cov) {
+                    let coverDest = BookStore.shared.coverURL(for: bid)
+                    try? FileManager.default.createDirectory(at: coverDest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try? data.write(to: coverDest)
+                    var withCov = entity
+                    withCov.hasCover = FileManager.default.fileExists(atPath: coverDest.path)
+                    AppDatabase.shared.upsertBook(withCov)
+                }
+            }
+        }
+    }
+
     @MainActor
     static func openOrDownload(server: Server, dbType: String, book: BookOasisBook, forceDownload: Bool = false, onFinish: @escaping (String?) -> Void) {
         let oid = opdsId(serverId: server.id, dbType: dbType, bookId: book.id)
@@ -285,6 +343,7 @@ struct BookOasisBrowseView: View {
                     ForEach(history) { b in
                         Button {
                             if AppSettings.shared.bookOasisStreamMode, BookOasisSyncHelper.canStreamDirectly(b) {
+                                BookOasisSyncHelper.registerStreamBook(server: server, dbType: dbType, book: b)
                                 streamingTarget = BookOasisStreamTarget(server: server, dbType: dbType, book: b)
                             } else {
                                 openingBookId = b.id
@@ -580,6 +639,7 @@ struct BookOasisSeriesDetailView: View {
         let downloaded = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) != nil
         Button {
             if AppSettings.shared.bookOasisStreamMode, BookOasisSyncHelper.canStreamDirectly(b) {
+                BookOasisSyncHelper.registerStreamBook(server: server, dbType: dbType, book: b)
                 streamingTarget = BookOasisStreamTarget(server: server, dbType: dbType, book: b)
             } else {
                 busyBookId = b.id
