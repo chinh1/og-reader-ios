@@ -142,13 +142,14 @@ struct Server: Identifiable, Codable, Hashable {
     var username: String
     var password: String
     var metaUrl: String = ""
-    var metaDb: String = "general" // "general" | "adult" | "audiobook" | "kavita"
-    var proto: String = "" // "" = OPDS/HTTP, else "webdav" | "sftp" | "smb" | "ftp" | "ftps"
+    var metaDb: String = "general" // "general" | "adult" | "audiobook" | "kavita" | "bookoasis"
+    var proto: String = "" // "" = OPDS/HTTP, else "webdav" | "sftp" | "smb" | "ftp" | "ftps" | "115"
 
     var is115: Bool { proto == "115" }
     var isRemote: Bool { !proto.isEmpty && !is115 }
     var isKavita: Bool { metaDb == "kavita" && !isRemote && !is115 }
     var isAudiobook: Bool { metaDb == "audiobook" }
+    var isBookOasis: Bool { metaDb == "bookoasis" && !isRemote && !is115 }
     var hasMeta: Bool { isKavita || !metaUrl.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var isComplete: Bool {
@@ -160,7 +161,7 @@ struct Server: Identifiable, Codable, Hashable {
         }
         if url.trimmingCharacters(in: .whitespaces).isEmpty { return false }
         if proto == "sftp" { return !username.trimmingCharacters(in: .whitespaces).isEmpty }
-        if isAudiobook { return !username.trimmingCharacters(in: .whitespaces).isEmpty }
+        if isAudiobook || isBookOasis { return !username.trimmingCharacters(in: .whitespaces).isEmpty }
         return true
     }
 
@@ -919,4 +920,57 @@ extension Color {
         guard s.count == 6, let val = UInt32(s, radix: 16) else { return nil }
         self.init(hex: val)
     }
+}
+
+struct BookOasisLibrary: Identifiable, Hashable {
+    let id: Int
+    let name: String
+    let contentKind: String
+    let contentKindName: String
+}
+
+struct BookOasisSeries: Identifiable, Hashable {
+    var id: String { "\(libraryId)|\(seriesName)" }
+    let seriesName: String
+    let libraryId: Int
+    let author: String
+    let publisher: String
+    let booksCount: Int
+    let isFavorite: Bool
+    let coverImage: String?
+}
+
+struct BookOasisBook: Identifiable, Hashable {
+    let id: Int
+    let title: String
+    let titleAlias: String?
+    let seriesName: String?
+    let libraryId: Int?
+    let fileFormat: String
+    let totalPages: Int
+    let pagesRead: Int
+    let isCompleted: Bool
+    let isFavorite: Bool
+    let coverImage: String?
+    let lastReadAt: String?
+
+    var displayTitle: String {
+        let alias = (titleAlias ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return alias.isEmpty ? title : alias
+    }
+
+    var progressRatio: Float {
+        if isCompleted { return 1.0 }
+        guard totalPages > 0, pagesRead > 0 else { return 0 }
+        return min(1.0, max(0, Float(pagesRead) / Float(totalPages)))
+    }
+}
+
+struct BookOasisProgressState {
+    let bookId: Int
+    let pageIdx: Int
+    let totalPages: Int
+    let progress: Float
+    let isCompleted: Bool
+    let epubSession: String?
 }

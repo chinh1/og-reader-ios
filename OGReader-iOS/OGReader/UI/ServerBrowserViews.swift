@@ -62,6 +62,8 @@ struct ServerListView: View {
             Cloud115BrowseView(server: srv, cid: "0", title: srv.name)
         } else if srv.isRemote {
             RemoteBrowseView(server: srv)
+        } else if srv.isBookOasis {
+            BookOasisBrowseView(server: srv)
         } else if srv.isAudiobook {
             AudiobookCatalogScreen(server: srv)
         } else if srv.hasMeta {
@@ -74,6 +76,7 @@ struct ServerListView: View {
     private func iconName(for s: Server) -> String {
         if s.is115 { return "cloud.fill" }
         if s.isRemote { return "folder.badge.gearshape" }
+        if s.isBookOasis { return "books.vertical.circle.fill" }
         if s.isAudiobook { return "headphones" }
         if s.isKavita { return "books.vertical.fill" }
         return "globe"
@@ -82,6 +85,7 @@ struct ServerListView: View {
     private func kindLabel(for s: Server) -> String {
         if s.is115 { return "115 클라우드" }
         if s.isRemote { return s.proto.uppercased() }
+        if s.isBookOasis { return "북오아시스 (직접 연동)" }
         if s.isAudiobook { return "북오아시스 오디오북" }
         if s.isKavita { return "Kavita" }
         return s.metaDb == "adult" ? "OPDS (성인)" : "OPDS"
@@ -116,7 +120,8 @@ struct ServerEditSheet: View {
             Form {
                 Section("종류") {
                     Picker("서버 종류", selection: $kind) {
-                        Text("일반 OPDS (북오아시스 등)").tag("general")
+                        Text("북오아시스 (웹 직접 연동)").tag("bookoasis")
+                        Text("일반 OPDS").tag("general")
                         Text("성인 OPDS").tag("adult")
                         Text("Kavita").tag("kavita")
                         Text("북오아시스 오디오북").tag("audiobook")
@@ -230,6 +235,7 @@ struct ServerEditSheet: View {
 
     private var urlPlaceholder: String {
         switch kind {
+        case "bookoasis", "audiobook": return "https://book.chinh.pp.ua"
         case "kavita": return "https://kavita.example.com"
         case "webdav": return "https://nas.example.com/webdav"
         case "smb": return "smb://192.168.0.10/공유폴더"
@@ -251,6 +257,10 @@ struct ServerEditSheet: View {
                 let items = try await fs.list(path: fs.root)
                 await fs.close()
                 testResult = "연결 성공 (항목 \(items.count)개)"
+            } else if server.isBookOasis {
+                let web = BookOasisWeb.of(server: server)
+                let libs = try await web.mediaLibraries()
+                testResult = "북오아시스 로그인 성공 (카테고리 \(libs.count)개)"
             } else if server.isAudiobook {
                 let web = BookOasisWeb.of(server: server)
                 let libs = try await web.libraries()

@@ -1,0 +1,523 @@
+import SwiftUI
+import UIKit
+
+final class BookOasisCoverCache {
+    static let shared = BookOasisCoverCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 240
+    }
+
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func set(_ img: UIImage, for key: String) {
+        cache.setObject(img, forKey: key as NSString)
+    }
+}
+
+struct BookOasisCoverImage: View {
+    let web: BookOasisWeb
+    let path: String?
+    let title: String
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(red: 0.93, green: 0.91, blue: 0.87))
+
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Text(title)
+                    .font(.system(size: 11, weight: .medium, design: .serif))
+                    .foregroundStyle(Color(red: 0.35, green: 0.31, blue: 0.26))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .padding(8)
+            }
+        }
+        .aspectRatio(2.0 / 3.0, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.black.opacity(0.08), lineWidth: 0.5)
+        )
+        .task(id: path ?? "") {
+            guard let path, !path.isEmpty else { return }
+            let key = "\(web.base)|\(path)"
+            if let cached = BookOasisCoverCache.shared.image(for: key) {
+                self.image = cached
+                return
+            }
+            if let data = try? await web.bytes(path), let ui = UIImage(data: data) {
+                BookOasisCoverCache.shared.set(ui, for: key)
+                self.image = ui
+            }
+        }
+    }
+}
+
+enum BookOasisSyncHelper {
+    static func opdsId(serverId: String, dbType: String, bookId: Int) -> String {
+        "bookoasis:\(serverId):\(dbType):\(bookId)"
+    }
+
+    static func parse(_ opdsId: String?) -> (serverId: String, dbType: String, bookId: Int)? {
+        guard let opdsId, opdsId.hasPrefix("bookoasis:") else { return nil }
+        let parts = opdsId.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 4, let bid = Int(parts[3]) else { return nil }
+        return (String(parts[1]), String(parts[2]), bid)
+    }
+
+    @MainActor
+    static func openOrDownload(server: Server, dbType: String, book: BookOasisBook, onError: @escaping (String) -> Void) {
+        let oid = opdsId(serverId: server.id, dbType: dbType, bookId: book.id)
+        if let existing = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) {
+            DownloadManager.shared.signalOpenBook(existing.id)
+            return
+        }
+        Task {
+            do {
+                let web = BookOasisWeb.of(server: server)
+                let tmpURL = try await web.downloadBookToTemp(
+                    dbType: dbType,
+                    bookId: book.id,
+                    format: book.fileFormat,
+                    title: book.displayTitle
+                )
+                var coverData: Data?
+                if let cov = book.coverImage, !cov.isEmpty {
+                    coverData = try? await web.bytes(cov)
+                }
+                let imported = try BookStore.shared.importBook(
+                    from: tmpURL,
+                    fileNameHint: tmpURL.lastPathComponent,
+                    titleHint: book.displayTitle,
+                    authorHint: book.seriesName ?? "",
+                    sourceUrl: web.absolute("/api/media/books/\(book.id)/download?type=\(dbType)"),
+                    opdsId: oid,
+                    pinned: true,
+                    origin: server.name,
+                    coverData: coverData,
+                    existingId: nil
+                )
+                try? FileManager.default.removeItem(at: tmpURL)
+                if book.progressRatio > 0 {
+                    let frac = book.progressRatio
+                    let estPage = max(0, book.pagesRead - 1)
+                    AppDatabase.shared.savePosition(
+                        bookId: imported.id,
+                        spineIndex: (imported.isComic || imported.isPdf) ? estPage : 0,
+                        fraction: (imported.isComic || imported.isPdf) ? 0 : frac,
+                        progress: frac
+                    )
+                }
+                await MainActor.run {
+                    DownloadManager.shared.signalOpenBook(imported.id)
+                }
+            } catch {
+                await MainActor.run {
+                    onError(error.localizedDescription)
+                }
+            }
+        }
+    }
+}
+
+struct BookOasisBrowseView: View {
+    let server: Server
+
+    @State private var dbType: String = "general"
+    @State private var libraries: [BookOasisLibrary] = []
+    @State private var selectedLibraryId: String = "home"
+    @State private var history: [BookOasisBook] = []
+    @State private var series: [BookOasisSeries] = []
+    @State private var page = 1
+    @State private var hasMore = false
+    @State private var sort = "date_desc"
+    @State private var searchText = ""
+    @State private var activeQuery = ""
+    @State private var loading = false
+    @State private var loadingMore = false
+    @State private var openingBookId: Int?
+    @State private var errorMsg: String?
+
+    private var web: BookOasisWeb { BookOasisWeb.of(server: server) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                categoryChips
+
+                if activeQuery.isEmpty && selectedLibraryId == "home" && !history.isEmpty {
+                    recentSection
+                }
+
+                seriesSection
+            }
+            .padding(.vertical, 10)
+        }
+        .navigationTitle(server.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $searchText, prompt: "시리즈 · 책 · 작가 검색")
+        .onSubmit(of: .search) {
+            activeQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+            Task { await reloadAll() }
+        }
+        .onChange(of: searchText) { _, val in
+            if val.isEmpty && !activeQuery.isEmpty {
+                activeQuery = ""
+                Task { await reloadAll() }
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Picker("보관함", selection: $dbType) {
+                        Text("일반 보관함").tag("general")
+                        Text("성인 보관함").tag("adult")
+                    }
+                    Divider()
+                    Picker("정렬", selection: $sort) {
+                        Text("최근 추가순").tag("date_desc")
+                        Text("제목순 (가나다)").tag("title_asc")
+                        Text("제목 역순").tag("title_desc")
+                        Text("오래된순").tag("date_asc")
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                }
+            }
+        }
+        .onChange(of: dbType) { _, _ in
+            selectedLibraryId = "home"
+            Task { await loadInitial() }
+        }
+        .onChange(of: sort) { _, _ in
+            Task { await reloadAll() }
+        }
+        .refreshable {
+            await loadInitial()
+        }
+        .task {
+            if libraries.isEmpty && series.isEmpty {
+                await loadInitial()
+            }
+        }
+        .alert("알림", isPresented: Binding(get: { errorMsg != nil }, set: { if !$0 { errorMsg = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(errorMsg ?? "")
+        }
+    }
+
+    private var categoryChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                chipButton(title: "전체", id: "home")
+                ForEach(libraries) { lib in
+                    chipButton(title: lib.name, id: String(lib.id))
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func chipButton(title: String, id: String) -> some View {
+        let selected = (selectedLibraryId == id)
+        return Button {
+            selectedLibraryId = id
+            Task { await reloadAll() }
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(selected ? Color(red: 0.12, green: 0.31, blue: 0.24) : Color.secondary.opacity(0.12))
+                .foregroundStyle(selected ? .white : .primary)
+                .clipShape(Capsule())
+        }
+    }
+
+    private var recentSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("최근 읽은 도서")
+                .font(.headline)
+                .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(history) { b in
+                        Button {
+                            openingBookId = b.id
+                            BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b) { err in
+                                openingBookId = nil
+                                errorMsg = err
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                ZStack(alignment: .bottom) {
+                                    BookOasisCoverImage(web: web, path: b.coverImage, title: b.displayTitle)
+                                        .frame(width: 96)
+                                    if b.progressRatio > 0 {
+                                        GeometryReader { g in
+                                            ZStack(alignment: .leading) {
+                                                Rectangle().fill(Color.black.opacity(0.35))
+                                                Rectangle()
+                                                    .fill(Color(red: 0.94, green: 0.68, blue: 0.22))
+                                                    .frame(width: g.size.width * CGFloat(b.progressRatio))
+                                            }
+                                        }
+                                        .frame(height: 3)
+                                    }
+                                    if openingBookId == b.id {
+                                        Color.black.opacity(0.45)
+                                            .overlay(ProgressView().tint(.white))
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+                                }
+                                Text(b.displayTitle)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                    .frame(width: 96, alignment: .leading)
+                                if b.totalPages > 0 {
+                                    Text("\(Int(b.progressRatio * 100))%")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private var seriesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(activeQuery.isEmpty ? "서재 목록" : "검색 결과: \(activeQuery)")
+                    .font(.headline)
+                Spacer()
+                if loading { ProgressView().scaleEffect(0.85) }
+            }
+            .padding(.horizontal, 16)
+
+            if series.isEmpty && !loading {
+                Text("표시할 시리즈가 없습니다.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 24)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 12, alignment: .top)], spacing: 16) {
+                    ForEach(series) { s in
+                        NavigationLink {
+                            BookOasisSeriesDetailView(
+                                server: server,
+                                dbType: dbType,
+                                series: s
+                            )
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                ZStack(alignment: .topTrailing) {
+                                    BookOasisCoverImage(web: web, path: s.coverImage, title: s.seriesName)
+                                    if s.booksCount > 1 {
+                                        Text("\(s.booksCount)권")
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                            .padding(5)
+                                    }
+                                }
+                                Text(s.seriesName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                if !s.author.isEmpty {
+                                    Text(s.author)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .onAppear {
+                            if s.id == series.last?.id && hasMore && !loadingMore {
+                                Task { await loadMore() }
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            if loadingMore {
+                HStack {
+                    Spacer()
+                    ProgressView()
+                    Spacer()
+                }
+                .padding(.vertical, 12)
+            }
+        }
+    }
+
+    private func loadInitial() async {
+        loading = true
+        defer { loading = false }
+        do {
+            async let libsTask = web.mediaLibraries(dbType: dbType)
+            async let histTask = web.mediaHistory(dbType: dbType)
+            async let listTask = web.mediaList(dbType: dbType, libraryId: selectedLibraryId, search: activeQuery, page: 1, sort: sort)
+            let (libs, hist, res) = try await (libsTask, histTask, listTask)
+            libraries = libs
+            history = hist
+            series = res.series
+            hasMore = res.hasMore
+            page = 1
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
+    private func reloadAll() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let res = try await web.mediaList(dbType: dbType, libraryId: selectedLibraryId, search: activeQuery, page: 1, sort: sort)
+            series = res.series
+            hasMore = res.hasMore
+            page = 1
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+
+    private func loadMore() async {
+        guard !loadingMore && hasMore else { return }
+        loadingMore = true
+        defer { loadingMore = false }
+        do {
+            let next = page + 1
+            let res = try await web.mediaList(dbType: dbType, libraryId: selectedLibraryId, search: activeQuery, page: next, sort: sort)
+            series.append(contentsOf: res.series)
+            hasMore = res.hasMore
+            page = next
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+}
+
+struct BookOasisSeriesDetailView: View {
+    let server: Server
+    let dbType: String
+    let series: BookOasisSeries
+
+    @State private var books: [BookOasisBook] = []
+    @State private var isFavorite: Bool = false
+    @State private var loading = false
+    @State private var busyBookId: Int?
+    @State private var errorMsg: String?
+
+    private var web: BookOasisWeb { BookOasisWeb.of(server: server) }
+
+    var body: some View {
+        List {
+            ForEach(books) { b in
+                let oid = BookOasisSyncHelper.opdsId(serverId: server.id, dbType: dbType, bookId: b.id)
+                let downloaded = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) != nil
+                Button {
+                    busyBookId = b.id
+                    BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b) { err in
+                        busyBookId = nil
+                        errorMsg = err
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        BookOasisCoverImage(web: web, path: b.coverImage, title: b.displayTitle)
+                            .frame(width: 52)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(b.displayTitle)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            HStack(spacing: 6) {
+                                Text(b.fileFormat.uppercased())
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                                if b.totalPages > 0 {
+                                    Text("\(b.pagesRead) / \(b.totalPages)쪽 (\(Int(b.progressRatio * 100))%)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if b.progressRatio > 0 {
+                                ProgressView(value: Double(b.progressRatio))
+                                    .tint(Color(red: 0.12, green: 0.31, blue: 0.24))
+                            }
+                        }
+                        Spacer()
+                        if busyBookId == b.id {
+                            ProgressView()
+                        } else {
+                            Image(systemName: downloaded ? "book.fill" : "arrow.down.circle")
+                                .foregroundStyle(Color(red: 0.12, green: 0.31, blue: 0.24))
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+        .navigationTitle(series.seriesName)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task {
+                        if let fav = try? await web.toggleSeriesFavorite(dbType: dbType, series: series.seriesName, libraryId: series.libraryId) {
+                            isFavorite = fav
+                        }
+                    }
+                } label: {
+                    Image(systemName: isFavorite ? "heart.fill" : "heart")
+                        .foregroundStyle(isFavorite ? .red : .primary)
+                }
+            }
+        }
+        .overlay {
+            if loading && books.isEmpty {
+                ProgressView("불러오는 중...")
+            }
+        }
+        .task {
+            isFavorite = series.isFavorite
+            loading = true
+            defer { loading = false }
+            do {
+                books = try await web.mediaDetail(dbType: dbType, series: series.seriesName, libraryId: String(series.libraryId))
+            } catch {
+                errorMsg = error.localizedDescription
+            }
+        }
+        .alert("알림", isPresented: Binding(get: { errorMsg != nil }, set: { if !$0 { errorMsg = nil } })) {
+            Button("확인", role: .cancel) {}
+        } message: {
+            Text(errorMsg ?? "")
+        }
+    }
+}

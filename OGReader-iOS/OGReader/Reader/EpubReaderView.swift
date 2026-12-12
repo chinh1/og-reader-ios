@@ -927,6 +927,14 @@ struct EpubReaderView: View {
                 jumpToOverallFraction(pct)
                 showToast("다른 기기 위치(\(Int(pct * 100))%)로 이동했습니다")
             }
+            if let bo = BookOasisSyncHelper.parse(b?.opdsId),
+               let srv = ServerSettings.shared.get(bo.serverId),
+               let st = try? await BookOasisWeb.of(server: srv).getProgressState(dbType: bo.dbType, bookId: bo.bookId),
+               st.progress > 0,
+               abs(st.progress - (b?.progress ?? 0)) > 0.02 {
+                jumpToOverallFraction(st.progress)
+                showToast("북오아시스 위치(\(Int(st.progress * 100))%)로 이동했습니다")
+            }
         }
     }
 
@@ -937,6 +945,21 @@ struct EpubReaderView: View {
         saveCurrentPlace()
         if let b = AppDatabase.shared.getBook(bookId) {
             KoSyncService.shared.pushInBackground(document: b.kosyncDoc, progress: "\(spineIndex):\(chapterFraction)", percentage: b.progress)
+            if let bo = BookOasisSyncHelper.parse(b.opdsId),
+               let srv = ServerSettings.shared.get(bo.serverId),
+               let pkg {
+                let overall = pkg.overall(index: spineIndex, fraction: chapterFraction)
+                let pct1000 = Int((overall * 1000).rounded())
+                Task {
+                    await BookOasisWeb.of(server: srv).saveProgress(
+                        dbType: bo.dbType,
+                        bookId: bo.bookId,
+                        pageIdx: pct1000,
+                        totalPages: 1000,
+                        flush: true
+                    )
+                }
+            }
         }
     }
 

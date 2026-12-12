@@ -305,6 +305,19 @@ struct ComicPdfReaderView: View {
                 AppDatabase.shared.addReadingSeconds(day: df.string(from: Date()), bookId: bookId, add: 5)
             }
         }
+        if let bo = BookOasisSyncHelper.parse(b?.opdsId),
+           let srv = ServerSettings.shared.get(bo.serverId) {
+            Task {
+                if let st = try? await BookOasisWeb.of(server: srv).getProgressState(dbType: bo.dbType, bookId: bo.bookId),
+                   st.pageIdx > 0,
+                   abs(st.progress - (b?.progress ?? 0)) > 0.02 {
+                    await MainActor.run {
+                        currentPage = min(max(0, st.pageIdx), max(0, totalPages - 1))
+                        toastMsg = "북오아시스 위치(\(currentPage + 1)쪽)로 이동했습니다"
+                    }
+                }
+            }
+        }
     }
 
     private func cleanup() {
@@ -312,6 +325,20 @@ struct ComicPdfReaderView: View {
         timer = nil
         UIApplication.shared.isIdleTimerDisabled = false
         savePosition(page: currentPage)
+        if let bo = BookOasisSyncHelper.parse(book?.opdsId),
+           let srv = ServerSettings.shared.get(bo.serverId) {
+            let page = currentPage
+            let tot = max(1, totalPages)
+            Task {
+                await BookOasisWeb.of(server: srv).saveProgress(
+                    dbType: bo.dbType,
+                    bookId: bo.bookId,
+                    pageIdx: page,
+                    totalPages: tot,
+                    flush: true
+                )
+            }
+        }
     }
 
     private static let saveQueue = DispatchQueue(label: "og.comic.savepos", qos: .utility)

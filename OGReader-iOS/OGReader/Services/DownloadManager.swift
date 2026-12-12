@@ -24,6 +24,10 @@ final class DownloadManager {
         activeBookIdToOpen = nil
     }
 
+    func signalOpenBook(_ bookId: String) {
+        activeBookIdToOpen = bookId
+    }
+
     @discardableResult
     func enqueueBook(
         url: String,

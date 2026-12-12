@@ -342,6 +342,216 @@ final class BookOasisWeb {
         }
         return nil
     }
+
+    private static func boolVal(_ o: [String: Any], _ keys: String...) -> Bool {
+        for k in keys {
+            if let b = o[k] as? Bool { return b }
+            if let n = o[k] as? NSNumber { return n.intValue != 0 }
+            if let s = o[k] as? String { return s == "1" || s.lowercased() == "true" }
+        }
+        return false
+    }
+
+    // MARK: - BookOasis Media Library API (Direct Web API)
+
+    func mediaLibraries(dbType: String = "general") async throws -> [BookOasisLibrary] {
+        let obj = try await getJSON("/api/media/libraries", params: ["type": dbType])
+        let arr = (obj["libraries"] as? [[String: Any]]) ?? (obj["data"] as? [[String: Any]]) ?? []
+        return arr.compactMap { o in
+            guard let id = Self.int(o, "id") else { return nil }
+            return BookOasisLibrary(
+                id: id,
+                name: (o["name"] as? String) ?? "라이브러리 \(id)",
+                contentKind: (o["content_kind"] as? String) ?? "unspecified",
+                contentKindName: (o["content_kind_name"] as? String) ?? ""
+            )
+        }
+    }
+
+    func mediaList(
+        dbType: String = "general",
+        libraryId: String = "home",
+        search: String = "",
+        page: Int = 1,
+        limit: Int = 40,
+        sort: String = "date_desc"
+    ) async throws -> (series: [BookOasisSeries], hasMore: Bool) {
+        let obj = try await getJSON("/api/media/list", params: [
+            "type": dbType,
+            "library_id": libraryId,
+            "search": search.isEmpty ? nil : search,
+            "page": String(page),
+            "limit": String(limit),
+            "sort": sort
+        ])
+        let arr = (obj["series"] as? [[String: Any]]) ?? []
+        let items: [BookOasisSeries] = arr.compactMap { o in
+            let name = (o["series_name"] as? String) ?? (o["name"] as? String) ?? ""
+            guard !name.isEmpty else { return nil }
+            let libId = Self.int(o, "library_id") ?? 0
+            return BookOasisSeries(
+                seriesName: name,
+                libraryId: libId,
+                author: (o["author"] as? String) ?? "",
+                publisher: (o["publisher"] as? String) ?? "",
+                booksCount: Self.int(o, "has_books_count", "book_count") ?? 1,
+                isFavorite: Self.boolVal(o, "is_favorite"),
+                coverImage: o["cover_image"] as? String
+            )
+        }
+        let hasMore = Self.boolVal(obj, "has_more")
+        return (items, hasMore)
+    }
+
+    func mediaHistory(dbType: String = "general") async throws -> [BookOasisBook] {
+        let obj = try await getJSON("/api/media/history", params: ["type": dbType])
+        let arr = (obj["books"] as? [[String: Any]]) ?? []
+        return arr.compactMap { Self.parseMediaBook($0) }
+    }
+
+    func mediaRecentlyAdded(dbType: String = "general") async throws -> [BookOasisBook] {
+        let obj = try await getJSON("/api/media/recently-added", params: ["type": dbType])
+        let arr = (obj["books"] as? [[String: Any]]) ?? (obj["series"] as? [[String: Any]]) ?? []
+        return arr.compactMap { Self.parseMediaBook($0) }
+    }
+
+    func mediaDetail(dbType: String = "general", series: String, libraryId: String) async throws -> [BookOasisBook] {
+        let obj = try await getJSON("/api/media/detail", params: [
+            "type": dbType,
+            "series": series,
+            "library_id": libraryId
+        ])
+        let arr = (obj["books"] as? [[String: Any]]) ?? []
+        return arr.compactMap { Self.parseMediaBook($0, fallbackSeries: series) }
+    }
+
+    func toggleBookFavorite(dbType: String = "general", bookId: Int) async throws -> Bool {
+        let obj = try await postJSON("/api/media/books/\(bookId)/favorite", body: ["db_type": dbType, "type": dbType])
+        return Self.boolVal(obj, "is_favorite", "favorite")
+    }
+
+    func toggleSeriesFavorite(dbType: String = "general", series: String, libraryId: Int) async throws -> Bool {
+        let obj = try await postJSON("/api/media/series/favorite", body: [
+            "db_type": dbType,
+            "type": dbType,
+            "series_name": series,
+            "library_id": libraryId
+        ])
+        return Self.boolVal(obj, "is_favorite", "favorite")
+    }
+
+    func getProgressState(dbType: String = "general", bookId: Int) async throws -> BookOasisProgressState? {
+        let obj = try await getJSON("/api/media/progress-state", params: [
+            "db_type": dbType,
+            "book_id": String(bookId)
+        ])
+        guard let st = obj["state"] as? [String: Any] else { return nil }
+        let pageIdx = Self.int(st, "page_idx", "pages_read", "current_page") ?? 0
+        let totalPages = Self.int(st, "total_pages") ?? 0
+        let completed = Self.boolVal(st, "is_completed")
+        let explicitProg = Self.dbl(st, "progress", "percentage").map { Float($0 > 1 ? $0 / 100.0 : $0) }
+        let computed = totalPages > 0 ? min(1, max(0, Float(pageIdx) / Float(totalPages))) : 0
+        return BookOasisProgressState(
+            bookId: bookId,
+            pageIdx: pageIdx,
+            totalPages: totalPages,
+            progress: completed ? 1.0 : (explicitProg ?? computed),
+            isCompleted: completed,
+            epubSession: st["epub_session"] as? String
+        )
+    }
+
+    func saveProgress(
+        dbType: String = "general",
+        bookId: Int,
+        pageIdx: Int,
+        totalPages: Int,
+        epubSession: String? = nil,
+        flush: Bool = false
+    ) async {
+        var body: [String: Any] = [
+            "db_type": dbType,
+            "book_id": bookId,
+            "page_idx": max(0, pageIdx),
+            "total_pages": max(1, totalPages),
+            "flush_immediately": flush
+        ]
+        if let epubSession, !epubSession.isEmpty {
+            body["epub_session"] = epubSession
+        }
+        _ = try? await postJSON("/api/media/progress", body: body)
+    }
+
+    func downloadBookToTemp(dbType: String = "general", bookId: Int, format: String, title: String) async throws -> URL {
+        try await ensureLogin()
+        let fmt = format.lowercased()
+        let path: String
+        if ["epub", "pdf", "txt"].contains(fmt) {
+            path = "/api/media/books/\(bookId)/download?type=\(dbType)"
+        } else {
+            path = "/opds/download/\(dbType)/\(bookId)"
+        }
+        guard let url = URL(string: absolute(path)) else { throw URLError(.badURL) }
+
+        func fetchOnce() async throws -> (URL, HTTPURLResponse) {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 180
+            let (tmp, resp) = try await session.download(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                try? FileManager.default.removeItem(at: tmp)
+                throw HttpError(statusCode: 0, message: "서버 응답 없음")
+            }
+            return (tmp, http)
+        }
+
+        var (tmp, http) = try await fetchOnce()
+        let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if http.statusCode == 401 || ct.contains("text/html") {
+            try? FileManager.default.removeItem(at: tmp)
+            try await relogin()
+            (tmp, http) = try await fetchOnce()
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at: tmp)
+            throw HttpError(statusCode: http.statusCode, message: "다운로드 오류 (\(http.statusCode))")
+        }
+
+        let ext: String
+        if fmt == "imgdir" || fmt == "cbz" || fmt == "zip" || fmt == "cbr" || fmt == "rar" {
+            ext = (fmt == "imgdir") ? "zip" : fmt
+        } else if !fmt.isEmpty {
+            ext = fmt
+        } else {
+            ext = "epub"
+        }
+        let safeTitle = title
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("bo_\(bookId)_\(safeTitle).\(ext)")
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.moveItem(at: tmp, to: dest)
+        return dest
+    }
+
+    private static func parseMediaBook(_ o: [String: Any], fallbackSeries: String? = nil) -> BookOasisBook? {
+        guard let id = Self.int(o, "id", "book_id") else { return nil }
+        let title = (o["title"] as? String) ?? (o["series_name"] as? String) ?? "도서 \(id)"
+        let fmt = ((o["file_format"] as? String) ?? (o["format"] as? String) ?? "epub").lowercased()
+        return BookOasisBook(
+            id: id,
+            title: title,
+            titleAlias: o["title_alias"] as? String,
+            seriesName: (o["series_name"] as? String) ?? fallbackSeries,
+            libraryId: Self.int(o, "library_id"),
+            fileFormat: fmt,
+            totalPages: Self.int(o, "total_pages") ?? 0,
+            pagesRead: Self.int(o, "pages_read", "page_idx") ?? 0,
+            isCompleted: Self.boolVal(o, "is_completed"),
+            isFavorite: Self.boolVal(o, "is_favorite"),
+            coverImage: o["cover_image"] as? String,
+            lastReadAt: o["last_read_at"] as? String
+        )
+    }
 }
 
 enum AudioSort: String, CaseIterable, Identifiable {
