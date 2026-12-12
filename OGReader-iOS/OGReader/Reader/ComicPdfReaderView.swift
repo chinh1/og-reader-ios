@@ -21,6 +21,7 @@ struct ComicPdfReaderView: View {
     @State private var toastMsg: String?
     @State private var streamError: String?
     @State private var streamPdfTempURL: URL?
+    @State private var pdfProgressText: String = "불러오는 중..."
 
     @State private var lastActive = Date()
     @State private var timer: Timer?
@@ -102,8 +103,19 @@ struct ComicPdfReaderView: View {
                 }
                 .padding()
             } else {
-                ProgressView("불러오는 중...")
-                    .tint(.white)
+                VStack(spacing: 14) {
+                    ProgressView()
+                        .tint(.white)
+                    Text(pdfProgressText)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                    Button("닫기") {
+                        if let onClose { onClose() } else { dismiss() }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.8))
+                    .padding(.top, 6)
+                }
             }
 
             if showBars {
@@ -379,7 +391,18 @@ struct ComicPdfReaderView: View {
             if target.book.fileFormat.lowercased() == "pdf" {
                 Task {
                     do {
-                        let tmpURL = try await BookOasisWeb.of(server: target.server).streamPdfToTemp(dbType: target.dbType, bookId: target.book.id)
+                        let tmpURL = try await BookOasisWeb.of(server: target.server).streamPdfToTemp(dbType: target.dbType, bookId: target.book.id) { rec, tot in
+                            let mb = Double(rec) / (1024 * 1024)
+                            let msg: String
+                            if tot > 0 {
+                                let totMb = Double(tot) / (1024 * 1024)
+                                let pct = Int(min(100, (Double(rec) / Double(tot)) * 100))
+                                msg = String(format: "PDF 불러오는 중... %d%% (%.1f / %.1f MB)", pct, mb, totMb)
+                            } else {
+                                msg = String(format: "PDF 불러오는 중... %.1f MB", mb)
+                            }
+                            Task { @MainActor in self.pdfProgressText = msg }
+                        }
                         if let doc = PDFDocument(url: tmpURL) {
                             await MainActor.run {
                                 self.streamPdfTempURL = tmpURL
@@ -397,6 +420,16 @@ struct ComicPdfReaderView: View {
                 }
             }
             Task {
+                if target.book.totalPages <= 0,
+                   let info = try? await BookOasisWeb.of(server: target.server).readerInfo(dbType: target.dbType, bookId: target.book.id),
+                   info.totalPages > 0 {
+                    await MainActor.run {
+                        self.totalPages = info.totalPages
+                        if info.pagesRead > 0 {
+                            self.currentPage = min(max(0, info.pagesRead), max(0, info.totalPages - 1))
+                        }
+                    }
+                }
                 if let st = try? await BookOasisWeb.of(server: target.server).getProgressState(dbType: target.dbType, bookId: target.book.id),
                    st.pageIdx > 0 {
                     await MainActor.run {
@@ -411,11 +444,18 @@ struct ComicPdfReaderView: View {
         AppSettings.shared.lastOpenBookId = bookId
         let b = AppDatabase.shared.getBook(bookId)
         book = b
-        if b?.isPdf == true, let pdfURL = BookStore.shared.originalURL(for: bookId), let doc = PDFDocument(url: pdfURL) {
-            pdfDoc = doc
-            totalPages = max(1, doc.pageCount)
+        if b?.isPdf == true {
+            if let pdfURL = BookStore.shared.originalURL(for: bookId), let doc = PDFDocument(url: pdfURL) {
+                pdfDoc = doc
+                totalPages = max(1, doc.pageCount)
+            } else {
+                streamError = "PDF 파일을 열 수 없습니다."
+            }
         } else {
             comicPkg = BookStore.shared.loadComicPackage(bookId: bookId)
+            if comicPkg == nil {
+                streamError = "만화 파일을 열 수 없습니다."
+            }
             totalPages = max(1, slicePaths.count)
         }
         currentPage = min(max(0, b?.spineIndex ?? 0), max(0, totalPages - 1))

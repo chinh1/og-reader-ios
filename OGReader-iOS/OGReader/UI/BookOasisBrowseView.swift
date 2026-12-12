@@ -78,8 +78,7 @@ enum BookOasisSyncHelper {
 
     static func canStreamDirectly(_ book: BookOasisBook) -> Bool {
         let fmt = book.fileFormat.lowercased()
-        if fmt == "pdf" { return true }
-        return ["zip", "cbz", "cbr", "rar", "imgdir"].contains(fmt) && book.totalPages > 0
+        return ["pdf", "zip", "cbz", "cbr", "rar", "imgdir"].contains(fmt)
     }
 
     @MainActor
