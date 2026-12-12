@@ -77,9 +77,10 @@ enum BookOasisSyncHelper {
     }
 
     @MainActor
-    static func openOrDownload(server: Server, dbType: String, book: BookOasisBook, onError: @escaping (String) -> Void) {
+    static func openOrDownload(server: Server, dbType: String, book: BookOasisBook, onFinish: @escaping (String?) -> Void) {
         let oid = opdsId(serverId: server.id, dbType: dbType, bookId: book.id)
         if let existing = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) {
+            onFinish(nil)
             DownloadManager.shared.signalOpenBook(existing.id)
             return
         }
@@ -120,11 +121,12 @@ enum BookOasisSyncHelper {
                     )
                 }
                 await MainActor.run {
+                    onFinish(nil)
                     DownloadManager.shared.signalOpenBook(imported.id)
                 }
             } catch {
                 await MainActor.run {
-                    onError(error.localizedDescription)
+                    onFinish(error.localizedDescription)
                 }
             }
         }
@@ -253,19 +255,19 @@ struct BookOasisBrowseView: View {
                 .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
                     ForEach(history) { b in
                         Button {
                             openingBookId = b.id
                             BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b) { err in
                                 openingBookId = nil
-                                errorMsg = err
+                                if let err { errorMsg = err }
                             }
                         } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 ZStack(alignment: .bottom) {
                                     BookOasisCoverImage(web: web, path: b.coverImage, title: b.displayTitle)
-                                        .frame(width: 96)
+                                        .frame(width: 96, height: 144)
                                     if b.progressRatio > 0 {
                                         GeometryReader { g in
                                             ZStack(alignment: .leading) {
@@ -277,10 +279,14 @@ struct BookOasisBrowseView: View {
                                         }
                                         .frame(height: 3)
                                     }
+                                }
+                                .frame(width: 96, height: 144)
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .overlay {
                                     if openingBookId == b.id {
-                                        Color.black.opacity(0.45)
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(Color.black.opacity(0.45))
                                             .overlay(ProgressView().tint(.white))
-                                            .clipShape(RoundedRectangle(cornerRadius: 8))
                                     }
                                 }
                                 Text(b.displayTitle)
@@ -450,7 +456,7 @@ struct BookOasisSeriesDetailView: View {
                     busyBookId = b.id
                     BookOasisSyncHelper.openOrDownload(server: server, dbType: dbType, book: b) { err in
                         busyBookId = nil
-                        errorMsg = err
+                        if let err { errorMsg = err }
                     }
                 } label: {
                     HStack(spacing: 12) {
