@@ -104,7 +104,7 @@ enum BookOasisSyncHelper {
                     sourceUrl: web.absolute("/api/media/books/\(book.id)/download?type=\(dbType)"),
                     opdsId: oid,
                     pinned: true,
-                    origin: server.name,
+                    origin: BookOrigin(type: "bookoasis", serverId: server.id, title: book.seriesName ?? server.name),
                     coverData: coverData,
                     existingId: nil
                 )
