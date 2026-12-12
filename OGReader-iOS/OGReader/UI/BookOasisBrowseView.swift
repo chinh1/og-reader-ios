@@ -223,7 +223,7 @@ struct BookOasisBrowseView: View {
     var body: some View {
         Group {
             if dbType == "audiobook" {
-                AudiobookCatalogScreen(server: server)
+                AudiobookCatalogScreen(server: server, embedded: true)
             } else if dbType == "video" {
                 BookOasisVideoBrowseContent(server: server)
             } else {

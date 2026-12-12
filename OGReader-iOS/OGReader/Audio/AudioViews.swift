@@ -293,6 +293,7 @@ struct AudioPlayerScreen: View {
 
 struct AudiobookCatalogScreen: View {
     let server: Server
+    var embedded: Bool = false
     @State private var items: [AudioItem] = []
     @State private var libraries: [AudioLibrary] = []
     @State private var selectedLib = "all"
@@ -306,69 +307,106 @@ struct AudiobookCatalogScreen: View {
     @State private var detailBook: (book: AudioBook, summary: String?)?
 
     var body: some View {
-        List {
-            if !libraries.isEmpty {
-                Section {
-                    Picker("분류", selection: $selectedLib) {
-                        Text("전체").tag("all")
-                        ForEach(libraries) { lib in
-                            Text(lib.name).tag(lib.id)
-                        }
-                    }
-                }
-            }
-
-            if let error {
-                Text(error).foregroundStyle(.red)
-            }
-
-            if items.isEmpty && !loading && error == nil {
-                Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                     ? "등록된 오디오북이 없습니다."
-                     : "\"\(query)\" 검색 결과가 없습니다.")
-                    .foregroundStyle(.secondary)
-            }
-
-            ForEach(items, id: \.key) { item in
-                Button {
-                    Task { await openDetail(item) }
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title).font(.headline)
-                            if let a = item.author {
-                                Text(a).font(.caption).foregroundStyle(.secondary)
-                            }
-                            if let p = item.progress, p > 0 {
-                                ProgressView(value: min(1, p / 100.0))
+        let web = BookOasisWeb.of(server: server)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if !libraries.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            audioChip(title: "전체", id: "all")
+                            ForEach(libraries) { lib in
+                                audioChip(title: lib.name, id: lib.id)
                             }
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
                     }
                 }
-                .buttonStyle(.plain)
-            }
 
-            if hasMore {
-                Button("더 불러오기") {
-                    Task { await load(reset: false) }
+                if let error {
+                    Text(error)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 16)
+                }
+
+                if items.isEmpty && !loading && error == nil {
+                    Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                         ? "등록된 오디오북이 없습니다."
+                         : "\"\(query)\" 검색 결과가 없습니다.")
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 24)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 12, alignment: .top)], spacing: 16) {
+                        ForEach(items, id: \.key) { item in
+                            Button {
+                                Task { await openDetail(item) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    ZStack(alignment: .bottom) {
+                                        BookOasisCoverImage(web: web, path: item.cover, title: item.title)
+                                        if let p = item.progress, p > 0 {
+                                            GeometryReader { g in
+                                                ZStack(alignment: .leading) {
+                                                    Rectangle().fill(Color.black.opacity(0.35))
+                                                    Rectangle()
+                                                        .fill(Color(red: 0.94, green: 0.68, blue: 0.22))
+                                                        .frame(width: g.size.width * CGFloat(min(1, p / 100.0)))
+                                                }
+                                            }
+                                            .frame(height: 3)
+                                        }
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .overlay(alignment: .topLeading) {
+                                        Image(systemName: "headphones")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .padding(5)
+                                            .background(.ultraThinMaterial, in: Circle())
+                                            .padding(5)
+                                    }
+
+                                    Text(item.title)
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+
+                                    if let a = item.author, !a.isEmpty {
+                                        Text(a)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .onAppear {
+                                if item.key == items.last?.key && hasMore && !loading {
+                                    Task { await load(reset: false) }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
                 }
             }
+            .padding(.vertical, 10)
         }
-        .navigationTitle(server.name)
+        .navigationTitle(embedded ? server.name : server.name)
         .searchable(text: $query, prompt: "제목 · 작가:이름 · 주제:키워드")
         .onSubmit(of: .search) { Task { await load(reset: true) } }
         .onChange(of: selectedLib) { _, _ in Task { await load(reset: true) } }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("정렬", selection: $sort) {
-                        ForEach(AudioSort.allCases) { s in Text(s.rawValue).tag(s) }
+            if !embedded {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("정렬", selection: $sort) {
+                            ForEach(AudioSort.allCases) { s in Text(s.rawValue).tag(s) }
+                        }
+                        Toggle("내림차순", isOn: $sortDesc)
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
                     }
-                    Toggle("내림차순", isOn: $sortDesc)
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
                 }
             }
         }
@@ -392,6 +430,21 @@ struct AudiobookCatalogScreen: View {
             if let d = detailBook {
                 AudiobookDetailSheet(book: d.book, summary: d.summary, web: BookOasisWeb.of(server: server))
             }
+        }
+    }
+
+    private func audioChip(title: String, id: String) -> some View {
+        let selected = (selectedLib == id)
+        return Button {
+            selectedLib = id
+        } label: {
+            Text(title)
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(selected ? Color(red: 0.12, green: 0.31, blue: 0.24) : Color.secondary.opacity(0.12))
+                .foregroundStyle(selected ? .white : .primary)
+                .clipShape(Capsule())
         }
     }
 

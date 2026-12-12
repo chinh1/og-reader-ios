@@ -280,7 +280,7 @@ final class BookOasisWeb {
                 title: title,
                 author: Self.str(o, "author", "artist"),
                 libraryId: Self.str(o, "library_id") ?? Self.str(o, "series_key")?.split(separator: ":").first.map(String.init),
-                cover: Self.str(o, "cover_image", "cover", "cover_url", "thumbnail"),
+                cover: Self.coverPath(Self.str(o, "cover_image", "cover", "cover_url", "thumbnail")),
                 progress: Self.dbl(o, "total_progress_pct", "progress_pct", "progress"),
                 completed: (Self.int(o, "is_completed") ?? 0) != 0,
                 added: Self.str(o, "latest_added"),
