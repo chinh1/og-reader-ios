@@ -763,6 +763,7 @@ final class AudioPlaybackManager {
 
     private func loadAndPlay(track index: Int, atSeconds sec: Double, autoPlay: Bool, forceTempFile: Bool = false) {
         guard let book, index < book.tracks.count else { return }
+        let useTemp = forceTempFile || Self.needsTempFallback(bookId: book.id)
         cleanupObservers()
         audioPlayer?.stop()
         audioPlayer = nil
@@ -801,7 +802,7 @@ final class AudioPlaybackManager {
                     item = AVPlayerItem(url: cached)
                 } else if let web {
                     let streamPath = "/api/media/audiobooks/\(book.id)/tracks/\(track.id)/stream"
-                    if forceTempFile {
+                    if useTemp {
                         if let stale = Self.cachedTrackURL(bookId: book.id, trackId: track.id) {
                             try? FileManager.default.removeItem(at: stale)
                         }
@@ -844,9 +845,9 @@ final class AudioPlaybackManager {
                     let p = AVPlayer(playerItem: item)
                     p.automaticallyWaitsToMinimizeStalling = false
                     self.player = p
-                    self.attachObservers(to: p, item: item, trackIndex: index, seekSec: sec, autoPlay: autoPlay, canFallbackToTemp: !forceTempFile, localURL: localFileURL)
+                    self.attachObservers(to: p, item: item, trackIndex: index, seekSec: sec, autoPlay: autoPlay, canFallbackToTemp: !useTemp, localURL: localFileURL)
                     if sec > 0 {
-                        let tol = CMTime(seconds: 2, preferredTimescale: 600)
+                        let tol = CMTime(seconds: 0.25, preferredTimescale: 600)
                         p.seek(to: CMTime(seconds: sec, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
                     }
                     if autoPlay {
@@ -854,7 +855,7 @@ final class AudioPlaybackManager {
                         self.playing = true
                     }
                     self.updateNowPlaying()
-                    if !forceTempFile && self.web != nil {
+                    if !useTemp && self.web != nil {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self, weak item] in
                             guard let self, let item, self.playGeneration == gen else { return }
                             if item.status != .readyToPlay {
@@ -872,6 +873,23 @@ final class AudioPlaybackManager {
                     self.playing = false
                 }
             }
+        }
+    }
+
+    private static let tempFallbackKey = "audio_force_temp_books"
+
+    private static func needsTempFallback(bookId: Int) -> Bool {
+        let arr = UserDefaults.standard.array(forKey: tempFallbackKey) as? [Int] ?? []
+        return arr.contains(bookId)
+    }
+
+    private static func markNeedsTempFallback(bookId: Int?) {
+        guard let bookId else { return }
+        var arr = UserDefaults.standard.array(forKey: tempFallbackKey) as? [Int] ?? []
+        if !arr.contains(bookId) {
+            arr.append(bookId)
+            if arr.count > 100 { arr.removeFirst(arr.count - 100) }
+            UserDefaults.standard.set(arr, forKey: tempFallbackKey)
         }
     }
 
@@ -942,6 +960,7 @@ final class AudioPlaybackManager {
                 switch it.status {
                 case .failed:
                     if canFallbackToTemp && self.book != nil && self.web != nil {
+                        Self.markNeedsTempFallback(bookId: self.book?.id)
                         self.statusNote = "임시 파일로 받아서 재생 중... (\(Self.describeError(it.error)))"
                         self.loadAndPlay(track: trackIndex, atSeconds: seekSec, autoPlay: autoPlay, forceTempFile: true)
                         return
@@ -973,6 +992,7 @@ final class AudioPlaybackManager {
             guard let self, let p, self.player === p else { return }
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             if canFallbackToTemp && self.book != nil && self.web != nil {
+                Self.markNeedsTempFallback(bookId: self.book?.id)
                 self.statusNote = "보호 헤더 정리 후 재생 중... (\(Self.describeError(err)))"
                 self.loadAndPlay(track: trackIndex, atSeconds: max(seekSec, self.positionSec), autoPlay: autoPlay, forceTempFile: true)
             } else if let localURL {

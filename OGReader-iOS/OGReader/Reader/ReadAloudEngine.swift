@@ -38,6 +38,12 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     var useAzure: Bool {
         didSet { defaults.set(useAzure, forKey: "tts_azure_on") }
     }
+    var usePhonon: Bool {
+        didSet { defaults.set(usePhonon, forKey: "tts_phonon_on") }
+    }
+    var phononVoice: String {
+        didSet { defaults.set(phononVoice, forKey: "tts_phonon_voice") }
+    }
     var azureRegion: String {
         didSet { defaults.set(azureRegion, forKey: "tts_azure_region") }
     }
@@ -57,12 +63,15 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     private var sentences: [String] = []
     private var sleepTimer: Timer?
     private var stepTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
 
     private override init() {
         self.rate = defaults.object(forKey: "tts_rate") as? Float ?? 1.0
         self.pitch = defaults.object(forKey: "tts_pitch") as? Float ?? 1.0
         self.selectedVoiceId = defaults.string(forKey: "tts_voice_id") ?? ""
         self.useAzure = defaults.bool(forKey: "tts_azure_on")
+        self.usePhonon = defaults.object(forKey: "tts_phonon_on") as? Bool ?? true
+        self.phononVoice = defaults.string(forKey: "tts_phonon_voice") ?? PhononVoice.hyesun.rawValue
         self.azureRegion = defaults.string(forKey: "tts_azure_region") ?? "koreacentral"
         self.azureVoice = defaults.string(forKey: "tts_azure_voice") ?? "ko-KR-SunHiNeural"
         self.scrollWhileAloud = defaults.bool(forKey: "tts_scroll_while")
@@ -154,6 +163,8 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     private func stopSpeakingOnly() {
         stepTask?.cancel()
         stepTask = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
         if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
         azurePlayer?.stop()
         azurePlayer = nil
@@ -199,8 +210,39 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
                     }
                 }
             }
+        } else if usePhonon {
+            let voice = PhononVoice(rawValue: phononVoice) ?? .hyesun
+            let idx = currentSentenceIndex
+            stepTask = Task {
+                do {
+                    let wavURL = try await PhononTTSEngine.shared.synthesizeWAV(text: text, voice: voice)
+                    if Task.isCancelled { return }
+                    await MainActor.run {
+                        self.statusError = nil
+                        self.playAzureFile(wavURL)
+                        self.prefetchNextPhonon(after: idx, voice: voice)
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    await MainActor.run {
+                        self.statusError = "Phonon 오류(\(error.localizedDescription)): 시스템 음성으로 전환"
+                        self.speakSystem(text)
+                    }
+                }
+            }
         } else {
             speakSystem(text)
+        }
+    }
+
+    private func prefetchNextPhonon(after idx: Int, voice: PhononVoice) {
+        prefetchTask?.cancel()
+        let nextIdx = idx + 1
+        guard nextIdx < sentences.count else { return }
+        let nextText = normalizeForSpeech(sentences[nextIdx])
+        guard !nextText.isEmpty else { return }
+        prefetchTask = Task {
+            _ = try? await PhononTTSEngine.shared.synthesizeWAV(text: nextText, voice: voice)
         }
     }
 

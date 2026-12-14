@@ -750,7 +750,40 @@ struct EpubReaderView: View {
                     }
                 }
 
-                Section("목소리 선택") {
+                Section("Phonon 40M 한국어 AI 음성") {
+                    Toggle("Phonon 40M 자연스러운 음성 사용", isOn: Binding(
+                        get: { ReadAloudEngine.shared.usePhonon },
+                        set: { ReadAloudEngine.shared.usePhonon = $0 }
+                    ))
+                    if ReadAloudEngine.shared.usePhonon {
+                        Picker("목소리", selection: Binding(
+                            get: { ReadAloudEngine.shared.phononVoice },
+                            set: { ReadAloudEngine.shared.phononVoice = $0 }
+                        )) {
+                            ForEach(PhononVoice.allCases) { v in
+                                Text(v.displayName).tag(v.rawValue)
+                            }
+                        }
+                        if let st = PhononTTSEngine.shared.statusText {
+                            Text(st).font(.caption).foregroundStyle(.secondary)
+                        } else if PhononTTSEngine.shared.isModelCached {
+                            HStack {
+                                Text("모델 캐시됨 (~75MB, 오프라인 사용 가능)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("캐시 삭제", role: .destructive) {
+                                    PhononTTSEngine.shared.clearCache()
+                                }
+                                .font(.caption)
+                            }
+                        } else {
+                            Text("첫 재생 시 모델(~75MB)을 한 번만 자동 다운로드합니다.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Section("시스템 목소리 선택") {
                     Picker("시스템 목소리", selection: Binding(
                         get: { ReadAloudEngine.shared.selectedVoiceId },
                         set: { ReadAloudEngine.shared.selectedVoiceId = $0 }
@@ -1502,32 +1535,50 @@ struct ReadAloudOverlayBar: View {
     let onOpenSettings: () -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
-            Button { ReadAloudEngine.shared.prevSentence() } label: {
-                Image(systemName: "backward.fill")
+        VStack(spacing: 6) {
+            if let st = PhononTTSEngine.shared.statusText {
+                Text(st)
+                    .font(.caption2)
+                    .foregroundStyle(theme.fgColor)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(theme.bgColor.opacity(0.95), in: Capsule())
+                    .overlay(Capsule().stroke(theme.ruleColor, lineWidth: 1))
+            } else if let err = ReadAloudEngine.shared.statusError {
+                Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(theme.bgColor.opacity(0.95), in: Capsule())
             }
-            Button { ReadAloudEngine.shared.togglePlayPause() } label: {
-                Image(systemName: ReadAloudEngine.shared.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.title3)
+            HStack(spacing: 14) {
+                Button { ReadAloudEngine.shared.prevSentence() } label: {
+                    Image(systemName: "backward.fill")
+                }
+                Button { ReadAloudEngine.shared.togglePlayPause() } label: {
+                    Image(systemName: ReadAloudEngine.shared.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                }
+                Button { ReadAloudEngine.shared.nextSentence() } label: {
+                    Image(systemName: "forward.fill")
+                }
+                Text("\(ReadAloudEngine.shared.currentSentenceIndex + 1)/\(max(1, ReadAloudEngine.shared.totalSentences))")
+                    .font(.caption.monospacedDigit())
+                Button { onOpenSettings() } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                Button { ReadAloudEngine.shared.stop() } label: {
+                    Image(systemName: "xmark")
+                }
             }
-            Button { ReadAloudEngine.shared.nextSentence() } label: {
-                Image(systemName: "forward.fill")
-            }
-            Text("\(ReadAloudEngine.shared.currentSentenceIndex + 1)/\(max(1, ReadAloudEngine.shared.totalSentences))")
-                .font(.caption.monospacedDigit())
-            Button { onOpenSettings() } label: {
-                Image(systemName: "slider.horizontal.3")
-            }
-            Button { ReadAloudEngine.shared.stop() } label: {
-                Image(systemName: "xmark")
-            }
+            .foregroundStyle(theme.fgColor)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(theme.bgColor.opacity(0.95), in: Capsule())
+            .overlay(Capsule().stroke(theme.ruleColor, lineWidth: 1))
+            .shadow(radius: 6)
         }
-        .foregroundStyle(theme.fgColor)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(theme.bgColor.opacity(0.95), in: Capsule())
-        .overlay(Capsule().stroke(theme.ruleColor, lineWidth: 1))
-        .shadow(radius: 6)
     }
 }
 
