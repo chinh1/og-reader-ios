@@ -911,10 +911,10 @@ final class AudioPlaybackManager {
                 total += sz
                 entries.append((u, sz, rv?.contentModificationDate ?? .distantPast))
             }
-            if total > 150 * 1024 * 1024 {
+            if total > 500 * 1024 * 1024 {
                 for e in entries.sorted(by: { $0.date < $1.date }) {
-                    if total <= 100 * 1024 * 1024 { break }
-                    if e.url != dest {
+                    if total <= 350 * 1024 * 1024 { break }
+                    if e.url.lastPathComponent != dest.lastPathComponent {
                         try? FileManager.default.removeItem(at: e.url)
                         total -= e.size
                     }
