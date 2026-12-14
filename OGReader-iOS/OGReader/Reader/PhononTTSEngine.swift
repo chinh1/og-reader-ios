@@ -154,7 +154,10 @@ final class PhononTTSEngine: NSObject {
         }
 
         let task = Task { @MainActor in
-            defer { self.prepareTask = nil }
+            defer {
+                self.prepareTask = nil
+                if !self.isReady { self.statusText = nil }
+            }
             try await self.downloadAllAssets(initialVoice: voice)
             try await self.bootWebView(initialVoice: voice)
             self.loadedVoiceNames.insert(voice.rawValue)
@@ -229,21 +232,38 @@ final class PhononTTSEngine: NSObject {
 
         for job in jobs {
             try Task.checkCancellation()
-            statusText = "Phonon 40M 음성 모델 다운로드 중... (\(Int(doneWeight / totalWeight * 100))%)"
-            try await downloadFile(from: job.url, to: job.dest, expectedSha256: job.sha256)
+            let baseWeight = doneWeight
+            statusText = "Phonon 40M 다운로드 중... (\(Int(baseWeight / totalWeight * 100))%)"
+            try await downloadFile(from: job.url, to: job.dest, expectedSha256: job.sha256) { [weak self] frac in
+                guard let self else { return }
+                let overall = min(1, (baseWeight + job.weight * frac) / totalWeight)
+                self.downloadProgress = overall
+                let pct = Int(overall * 100)
+                let mbDone = Int(overall * totalWeight)
+                let mbTot = Int(totalWeight)
+                self.statusText = "Phonon 40M 다운로드 중... \(pct)% (\(mbDone)/\(mbTot)MB)"
+            }
             doneWeight += job.weight
             downloadProgress = min(1, doneWeight / totalWeight)
         }
     }
 
-    private func downloadFile(from urlString: String, to dest: URL, expectedSha256: String?) async throws {
+    private func downloadFile(
+        from urlString: String,
+        to dest: URL,
+        expectedSha256: String?,
+        onProgress: ((Double) -> Void)? = nil
+    ) async throws {
         guard let url = URL(string: urlString) else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
         req.timeoutInterval = 180
-        let (tmp, resp) = try await URLSession.shared.download(for: req)
+        let (tmp, resp) = try await PhononDownloader.download(req) { frac in
+            Task { @MainActor in onProgress?(frac) }
+        }
         defer { try? FileManager.default.removeItem(at: tmp) }
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw HttpError(statusCode: (resp as? HTTPURLResponse)?.statusCode ?? 0, message: "Phonon 모델 다운로드 실패")
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            throw HttpError(statusCode: code, message: "Phonon 다운로드 실패 (\(url.lastPathComponent): \(code))")
         }
         if let expectedSha256 {
             let data = try Data(contentsOf: tmp, options: .mappedIfSafe)
@@ -496,5 +516,57 @@ private final class PhononSchemeHandler: NSObject, WKURLSchemeHandler {
         if path.hasSuffix(".wasm") { return "application/wasm" }
         if path.hasSuffix(".json") { return "application/json; charset=utf-8" }
         return "application/octet-stream"
+    }
+}
+
+private final class PhononDownloader: NSObject, URLSessionDownloadDelegate {
+    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+    private var onProgress: ((Double) -> Void)?
+    private var downloadedTmp: URL?
+    private var lastUpdate = Date.distantPast
+
+    static func download(_ req: URLRequest, onProgress: @escaping (Double) -> Void) async throws -> (URL, URLResponse) {
+        let del = PhononDownloader()
+        del.onProgress = onProgress
+        let session = URLSession(configuration: .default, delegate: del, delegateQueue: nil)
+        return try await withCheckedThrowingContinuation { cont in
+            del.continuation = cont
+            let task = session.downloadTask(with: req)
+            task.resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        guard totalBytesExpectedToWrite > 0 else { return }
+        let now = Date()
+        if now.timeIntervalSince(lastUpdate) >= 0.25 {
+            lastUpdate = now
+            let frac = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+            onProgress?(min(1, max(0, frac)))
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        let safeTmp = FileManager.default.temporaryDirectory.appendingPathComponent("phonon_dl_\(UUID().uuidString)")
+        do {
+            try FileManager.default.moveItem(at: location, to: safeTmp)
+            downloadedTmp = safeTmp
+        } catch {
+            downloadedTmp = nil
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.finishTasksAndInvalidate()
+        guard let cont = continuation else { return }
+        continuation = nil
+        if let error {
+            if let tmp = downloadedTmp { try? FileManager.default.removeItem(at: tmp) }
+            cont.resume(throwing: error)
+        } else if let tmp = downloadedTmp, let resp = task.response {
+            cont.resume(returning: (tmp, resp))
+        } else {
+            cont.resume(throwing: URLError(.unknown))
+        }
     }
 }
