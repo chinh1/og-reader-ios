@@ -1378,7 +1378,7 @@ struct EpubReaderView: View {
             } else {
                 jsSnippet = "\"\""
             }
-            webBridge.eval("window.Reader && window.Reader.followText(\(jsSnippet), \(frac));")
+            bridge.eval("window.Reader && window.Reader.followText(\(jsSnippet), \(frac));")
         }
         ReadAloudEngine.shared.onFinishChapter = {
             if spineIndex + 1 < pkg.spine.count {
