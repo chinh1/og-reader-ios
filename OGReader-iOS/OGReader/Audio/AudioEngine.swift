@@ -134,6 +134,62 @@ enum Mp4Headers {
         }
     }
 
+    static func dropProtectionHeaders(inFileAt url: URL) {
+        guard let fh = try? FileHandle(forUpdating: url) else { return }
+        defer { try? fh.close() }
+        guard let fileSize = try? fh.seekToEnd(), fileSize >= 16 else { return }
+
+        func readAt(_ offset: UInt64, count: Int) -> Data? {
+            do {
+                try fh.seek(toOffset: offset)
+                return try fh.read(upToCount: count)
+            } catch {
+                return nil
+            }
+        }
+
+        func readBoxHeader(at offset: UInt64, limit: UInt64) -> (size: UInt64, headerLen: UInt64, type: Data)? {
+            guard offset + 8 <= limit, let h = readAt(offset, count: 8), h.count == 8 else { return nil }
+            let size32 = UInt64(u32(h, 0))
+            let typeData = h.subdata(in: 4..<8)
+            if size32 == 1 {
+                guard offset + 16 <= limit, let ext = readAt(offset + 8, count: 8), ext.count == 8 else { return nil }
+                var size64: UInt64 = 0
+                for b in ext { size64 = (size64 << 8) | UInt64(b) }
+                guard size64 >= 16, offset + size64 <= limit else { return nil }
+                return (size64, 16, typeData)
+            } else if size32 == 0 {
+                return (limit - offset, 8, typeData)
+            } else {
+                guard size32 >= 8, offset + size32 <= limit else { return nil }
+                return (size32, 8, typeData)
+            }
+        }
+
+        guard let head12 = readAt(0, count: 12), head12.count >= 12, isType(head12, 4, "ftyp") else { return }
+
+        let freeBytes = Data("free".utf8)
+        let moovBytes = Data("moov".utf8)
+        let moofBytes = Data("moof".utf8)
+        let psshBytes = Data("pssh".utf8)
+
+        var pos: UInt64 = 0
+        while let box = readBoxHeader(at: pos, limit: fileSize) {
+            if box.type == moovBytes || box.type == moofBytes {
+                var childPos = pos + box.headerLen
+                let containerEnd = pos + box.size
+                while let child = readBoxHeader(at: childPos, limit: containerEnd) {
+                    if child.type == psshBytes {
+                        try? fh.seek(toOffset: childPos + 4)
+                        try? fh.write(contentsOf: freeBytes)
+                    }
+                    childPos += child.size
+                }
+            }
+            pos += box.size
+        }
+    }
+
     static func sniffExtension(_ data: Data, mimeType: String? = nil, contentDisposition: String? = nil) -> String {
         if data.count >= 12 && isType(data, 4, "ftyp") { return "m4a" }
         if data.count >= 4 && isType(data, 0, "fLaC") { return "flac" }
@@ -561,6 +617,7 @@ final class AudioPlaybackManager {
     private var endObserver: NSObjectProtocol?
     private var failedObserver: NSObjectProtocol?
     private var statusObserver: NSKeyValueObservation?
+    private var positionTimer: Timer?
     private var resourceLoader: AuthenticatedStreamResourceLoader?
     private let loaderQueue = DispatchQueue(label: "og.audio.loader")
     private var playGeneration = 0
@@ -701,14 +758,18 @@ final class AudioPlaybackManager {
                     item = AVPlayerItem(url: URL(fileURLWithPath: localPath))
                 } else if let uriStr = track.uri, let u = URL(string: uriStr) {
                     item = AVPlayerItem(url: u)
-                } else if let cached = Self.cachedTrackURL(bookId: book.id, trackId: track.id) {
+                } else if !forceTempFile, let cached = Self.cachedTrackURL(bookId: book.id, trackId: track.id) {
+                    Mp4Headers.dropProtectionHeaders(inFileAt: cached)
                     await MainActor.run { self.statusNote = nil }
                     item = AVPlayerItem(url: cached)
                 } else if let web {
                     let streamPath = "/api/media/audiobooks/\(book.id)/tracks/\(track.id)/stream"
                     if forceTempFile {
+                        if let stale = Self.cachedTrackURL(bookId: book.id, trackId: track.id) {
+                            try? FileManager.default.removeItem(at: stale)
+                        }
                         await MainActor.run {
-                            if self.statusNote == nil { self.statusNote = "오디오 파일 수신 중..." }
+                            self.statusNote = "오디오 파일 다운로드 중..."
                         }
                         let tmpFile = try await web.downloadToTemp(streamPath, trackId: track.id)
                         let cached = Self.storeTrackCache(from: tmpFile, bookId: book.id, trackId: track.id) ?? tmpFile
@@ -768,6 +829,7 @@ final class AudioPlaybackManager {
             } catch {
                 await MainActor.run {
                     guard self.playGeneration == gen else { return }
+                    self.statusNote = nil
                     self.error = Self.describeError(error)
                     self.playing = false
                 }
@@ -872,6 +934,7 @@ final class AudioPlaybackManager {
                 self.statusNote = "보호 헤더 정리 후 재생 중... (\(Self.describeError(err)))"
                 self.loadAndPlay(track: trackIndex, atSeconds: max(seekSec, self.positionSec), autoPlay: autoPlay, forceTempFile: true)
             } else {
+                self.statusNote = nil
                 self.error = Self.describeError(err)
                 self.playing = false
             }
@@ -896,6 +959,19 @@ final class AudioPlaybackManager {
                 self.saveNow(completed: false)
             }
             self.updateNowPlaying()
+        }
+
+        positionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self, weak p] _ in
+            Task { @MainActor in
+                guard let self, let p, self.player === p, self.playing else { return }
+                let cur = p.currentTime().seconds
+                if cur.isFinite && cur >= 0 {
+                    self.positionSec = cur
+                }
+                if let dur = p.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
+                    self.durationSec = dur
+                }
+            }
         }
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
@@ -930,6 +1006,8 @@ final class AudioPlaybackManager {
         }
         statusObserver?.invalidate()
         statusObserver = nil
+        positionTimer?.invalidate()
+        positionTimer = nil
         resourceLoader?.cancelAll()
         resourceLoader = nil
     }

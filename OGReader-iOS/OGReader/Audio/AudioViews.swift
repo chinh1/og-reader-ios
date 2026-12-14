@@ -62,6 +62,7 @@ struct AudioPlayerScreen: View {
     @State private var showSleep = false
     @State private var newMarkNote = ""
     @State private var showAddMark = false
+    @State private var draggingSec: Double?
 
     var body: some View {
         NavigationStack {
@@ -95,15 +96,22 @@ struct AudioPlayerScreen: View {
 
                     // Scrubber
                     VStack(spacing: 6) {
+                        let shownSec = draggingSec ?? mgr.positionSec
                         Slider(
                             value: Binding(
-                                get: { mgr.positionSec },
-                                set: { mgr.seek(toSeconds: $0) }
+                                get: { min(max(0, shownSec), max(1, mgr.durationSec)) },
+                                set: { draggingSec = $0 }
                             ),
-                            in: 0...max(1, mgr.durationSec)
+                            in: 0...max(1, mgr.durationSec),
+                            onEditingChanged: { editing in
+                                if !editing, let sec = draggingSec {
+                                    draggingSec = nil
+                                    mgr.seek(toSeconds: sec)
+                                }
+                            }
                         )
                         HStack {
-                            Text(formatTime(mgr.positionSec))
+                            Text(formatTime(shownSec))
                             Spacer()
                             Text(formatTime(mgr.durationSec))
                         }

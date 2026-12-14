@@ -225,18 +225,10 @@ final class BookOasisWeb {
         }
 
         let cd = http.value(forHTTPHeaderField: "Content-Disposition")
+        Mp4Headers.dropProtectionHeaders(inFileAt: tmp)
         let fh = try FileHandle(forReadingFrom: tmp)
-        var head = try fh.read(upToCount: Mp4Headers.headLimit) ?? Data()
+        let head = try fh.read(upToCount: 64) ?? Data()
         try? fh.close()
-
-        let hadPssh = head.count >= 12
-        Mp4Headers.dropProtectionHeaders(&head)
-        if hadPssh && !head.isEmpty {
-            let wfh = try FileHandle(forWritingTo: tmp)
-            try wfh.seek(toOffset: 0)
-            try wfh.write(contentsOf: head)
-            try? wfh.close()
-        }
 
         let mime = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
         let ext = Mp4Headers.sniffExtension(head, mimeType: mime, contentDisposition: cd)
