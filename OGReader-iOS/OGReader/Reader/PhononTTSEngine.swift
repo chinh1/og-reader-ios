@@ -58,7 +58,9 @@ final class PhononTTSEngine: NSObject {
     ]
 
     private let libFiles: [String] = [
-        "index.js", "client.js", "device.js", "fetch.js", "gpu.js",
+        "index.js", "client.js", "device.js", "fetch.js",
+        "gpu/codec.js", "gpu/dispatch.js", "gpu/engine.js", "gpu/gguf.js",
+        "gpu/kernels.js", "gpu/lm.js", "gpu/support.js", "gpu/weights.js",
         "hub.js", "simd.js", "stt.js", "threads.js", "wav.js", "worker.js",
         "wasm/phonon_tts.js", "wasm/phonon_tts_simd_bg.wasm"
     ]
