@@ -938,7 +938,7 @@ final class AudioPlaybackManager {
         lastTickDate = Date()
         statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self, weak p] it, _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, let p, self.player === p else { return }
                 switch it.status {
                 case .failed:
                     if canFallbackToTemp && self.book != nil && self.web != nil {
@@ -946,15 +946,12 @@ final class AudioPlaybackManager {
                         self.loadAndPlay(track: trackIndex, atSeconds: seekSec, autoPlay: autoPlay, forceTempFile: true)
                         return
                     }
-                    if let localURL, self.tryFallbackAudioPlayer(url: localURL, atSeconds: seekSec, autoPlay: autoPlay, originalError: it.error) {
+                    if let localURL {
+                        _ = self.tryFallbackAudioPlayer(url: localURL, atSeconds: seekSec, autoPlay: autoPlay, originalError: it.error)
                         return
                     }
                     self.statusNote = nil
-                    if let localURL {
-                        self.error = "\(Self.describeError(it.error)) | \(Self.fileDiagnostic(url: localURL))"
-                    } else {
-                        self.error = Self.describeError(it.error)
-                    }
+                    self.error = Self.describeError(it.error)
                     self.playing = false
                 case .readyToPlay:
                     self.statusNote = nil
@@ -972,28 +969,24 @@ final class AudioPlaybackManager {
             }
         }
 
-        failedObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
-            guard let self else { return }
+        failedObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak p] note in
+            guard let self, let p, self.player === p else { return }
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             if canFallbackToTemp && self.book != nil && self.web != nil {
                 self.statusNote = "보호 헤더 정리 후 재생 중... (\(Self.describeError(err)))"
                 self.loadAndPlay(track: trackIndex, atSeconds: max(seekSec, self.positionSec), autoPlay: autoPlay, forceTempFile: true)
-            } else if let localURL, self.tryFallbackAudioPlayer(url: localURL, atSeconds: max(seekSec, self.positionSec), autoPlay: autoPlay, originalError: err) {
-                return
+            } else if let localURL {
+                _ = self.tryFallbackAudioPlayer(url: localURL, atSeconds: max(seekSec, self.positionSec), autoPlay: autoPlay, originalError: err)
             } else {
                 self.statusNote = nil
-                if let localURL {
-                    self.error = "\(Self.describeError(err)) | \(Self.fileDiagnostic(url: localURL))"
-                } else {
-                    self.error = Self.describeError(err)
-                }
+                self.error = Self.describeError(err)
                 self.playing = false
             }
         }
 
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
-        timeObserver = p.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            guard let self else { return }
+        timeObserver = p.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak p] time in
+            guard let self, let p, self.player === p else { return }
             self.positionSec = max(0, time.seconds)
             if let dur = p.currentItem?.duration.seconds, dur.isFinite, dur > 0 {
                 self.durationSec = dur
@@ -1025,8 +1018,8 @@ final class AudioPlaybackManager {
             }
         }
 
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            guard let self, let book = self.book else { return }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak p] _ in
+            guard let self, let p, self.player === p, let book = self.book else { return }
             if self.sleepAtTrackEnd {
                 self.sleepAtTrackEnd = false
                 self.playing = false
@@ -1069,7 +1062,12 @@ final class AudioPlaybackManager {
             ap.enableRate = true
             ap.rate = self.rate
             ap.currentTime = max(0, min(sec, max(0, ap.duration - 0.1)))
-            guard ap.prepareToPlay() else { return false }
+            guard ap.prepareToPlay() else {
+                self.statusNote = nil
+                self.error = "\(Self.describeError(originalError)) / AP:prepareToPlay=false | \(Self.fileDiagnostic(url: url))"
+                self.playing = false
+                return false
+            }
 
             cleanupObservers()
             player?.pause()
@@ -1119,11 +1117,13 @@ final class AudioPlaybackManager {
         } catch {
             self.statusNote = nil
             self.error = "\(Self.describeError(originalError)) / AP:\(Self.describeError(error)) | \(Self.fileDiagnostic(url: url))"
+            self.playing = false
             return false
         }
     }
 
     private static func fileDiagnostic(url: URL) -> String {
+        let exists = FileManager.default.fileExists(atPath: url.path)
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let sz = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
         let mb = sz >= 0 ? String(format: "%.1fMB", Double(sz) / (1024 * 1024)) : "?"
@@ -1132,7 +1132,7 @@ final class AudioPlaybackManager {
             try? fh.close()
             headHex = d.map { String(format: "%02x", $0) }.joined()
         }
-        return "[\(url.pathExtension) \(mb) \(headHex)]"
+        return "[\(url.pathExtension) ex:\(exists ? 1 : 0) \(mb) \(headHex)]"
     }
 
     private func saveNow(completed: Bool) {
