@@ -866,9 +866,15 @@ final class AudioPlaybackManager {
         }
 
         failedObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
+            guard let self else { return }
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            self?.error = Self.describeError(err)
-            self?.playing = false
+            if canFallbackToTemp && self.book != nil && self.web != nil {
+                self.statusNote = "보호 헤더 정리 후 재생 중... (\(Self.describeError(err)))"
+                self.loadAndPlay(track: trackIndex, atSeconds: max(seekSec, self.positionSec), autoPlay: autoPlay, forceTempFile: true)
+            } else {
+                self.error = Self.describeError(err)
+                self.playing = false
+            }
         }
 
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
