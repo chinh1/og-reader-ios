@@ -1126,6 +1126,47 @@
     setAnimate: function (on) { animate = !!on; turn = on ? 'slide' : 'none'; },
     setTurn: function (t) { turn = t; },
     jumpBy: function (k) { stopSlide(); page = Math.max(0, Math.min(total - 1, page + k)); vp.scrollLeft = page * W(); report(); },
+    followText: function (snippet, fallbackFrac) {
+      var q = (snippet || '').replace(/\s+/g, ' ').trim().slice(0, 22);
+      if (q.length >= 4 && document.body) {
+        var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+        var node;
+        while ((node = w.nextNode())) {
+          var t = (node.nodeValue || '').replace(/\s+/g, ' ');
+          var pos = t.indexOf(q);
+          if (pos >= 0) {
+            var r = document.createRange();
+            var raw = node.nodeValue || '';
+            var rawPos = raw.indexOf(q.slice(0, 8));
+            if (rawPos < 0) rawPos = 0;
+            r.setStart(node, Math.min(rawPos, raw.length));
+            r.setEnd(node, Math.min(rawPos + 1, raw.length));
+            var rect = r.getClientRects()[0];
+            if (rect) {
+              if (paged) {
+                var tp = Math.max(0, Math.min(total - 1, Math.floor((rect.left + vp.scrollLeft + 1) / W())));
+                if (tp !== page) go(tp, true);
+              } else {
+                var head = headHeight();
+                window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - Math.max(padTop, head ? head + 8 : 0) - 40), behavior: 'smooth' });
+                report();
+              }
+              return;
+            }
+          }
+        }
+      }
+      if (typeof fallbackFrac === 'number' && isFinite(fallbackFrac)) {
+        if (paged) {
+          var fp = Math.max(0, Math.min(total - 1, Math.round(fallbackFrac * Math.max(0, total - 1))));
+          if (fp !== page) go(fp, true);
+        } else {
+          var maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          window.scrollTo({ top: Math.round(fallbackFrac * maxY), behavior: 'smooth' });
+          report();
+        }
+      }
+    },
     setTheme: function (vars, d) {
       for (var k in vars) html.style.setProperty(k, vars[k]);
       var bg = vars['--bg'] || '';

@@ -69,6 +69,7 @@ final class PhononTTSEngine: NSObject {
     private var schemeHandler: PhononSchemeHandler?
     private var loadContinuation: CheckedContinuation<Void, Error>?
     private var synthContinuations: [String: CheckedContinuation<Data, Error>] = [:]
+    private var voiceContinuations: [String: CheckedContinuation<Void, Error>] = [:]
     private var loadedVoiceNames: Set<String> = []
     private var prepareTask: Task<Void, Error>?
 
@@ -180,12 +181,16 @@ final class PhononTTSEngine: NSObject {
             statusText = nil
         }
         if !loadedVoiceNames.contains(voice.rawValue), isReady {
+            let reqId = UUID().uuidString
+            let vId = Self.jsStringLiteral(reqId)
             let vName = Self.jsStringLiteral(voice.rawValue)
             let vUrl = Self.jsStringLiteral("phonon://app/voice/\(voice.rawValue).safetensors")
-            let _: Any? = try await withCheckedThrowingContinuation { cont in
-                webView?.evaluateJavaScript("window.ogAddVoice(\(vName), \(vUrl))") { res, err in
-                    if let err { cont.resume(throwing: err) }
-                    else { cont.resume(returning: res) }
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                voiceContinuations[reqId] = cont
+                webView?.evaluateJavaScript("window.ogAddVoice(\(vId), \(vName), \(vUrl));") { [weak self] _, err in
+                    if let err, let self, let pending = self.voiceContinuations.removeValue(forKey: reqId) {
+                        pending.resume(throwing: err)
+                    }
                 }
             }
             loadedVoiceNames.insert(voice.rawValue)
@@ -325,9 +330,16 @@ final class PhononTTSEngine: NSObject {
             return btoa(bin);
         }
 
-        window.ogAddVoice = async (name, url) => {
-            if (!tts) return;
-            await tts.addVoice(name, url);
+        window.ogAddVoice = (reqId, name, url) => {
+            queue = queue.then(async () => {
+                try {
+                    if (!tts) throw new Error('PhononTTS not loaded');
+                    await tts.addVoice(name, url);
+                    post({ type: 'voice_ok', reqId });
+                } catch (e) {
+                    post({ type: 'voice_err', reqId, message: String(e && e.message ? e.message : e) });
+                }
+            });
         };
 
         window.ogSynth = (reqId, text, voice) => {
@@ -442,6 +454,13 @@ extension PhononTTSEngine: WKScriptMessageHandler {
                 guard let reqId = body["reqId"] as? String else { return }
                 let msg = body["message"] as? String ?? "Phonon 합성 실패"
                 self.synthContinuations.removeValue(forKey: reqId)?.resume(throwing: HttpError(statusCode: 0, message: msg))
+            case "voice_ok":
+                guard let reqId = body["reqId"] as? String else { return }
+                self.voiceContinuations.removeValue(forKey: reqId)?.resume(returning: ())
+            case "voice_err":
+                guard let reqId = body["reqId"] as? String else { return }
+                let msg = body["message"] as? String ?? "Phonon 목소리 로드 실패"
+                self.voiceContinuations.removeValue(forKey: reqId)?.resume(throwing: HttpError(statusCode: 0, message: msg))
             default:
                 break
             }

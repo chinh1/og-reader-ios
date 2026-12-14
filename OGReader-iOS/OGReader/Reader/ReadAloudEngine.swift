@@ -42,7 +42,12 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         didSet { defaults.set(usePhonon, forKey: "tts_phonon_on") }
     }
     var phononVoice: String {
-        didSet { defaults.set(phononVoice, forKey: "tts_phonon_voice") }
+        didSet {
+            defaults.set(phononVoice, forKey: "tts_phonon_voice")
+            if oldValue != phononVoice && isActive && isPlaying && usePhonon {
+                speakCurrent()
+            }
+        }
     }
     var azureRegion: String {
         didSet { defaults.set(azureRegion, forKey: "tts_azure_region") }
@@ -74,7 +79,7 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         self.phononVoice = defaults.string(forKey: "tts_phonon_voice") ?? PhononVoice.hyesun.rawValue
         self.azureRegion = defaults.string(forKey: "tts_azure_region") ?? "koreacentral"
         self.azureVoice = defaults.string(forKey: "tts_azure_voice") ?? "ko-KR-SunHiNeural"
-        self.scrollWhileAloud = defaults.bool(forKey: "tts_scroll_while")
+        self.scrollWhileAloud = defaults.object(forKey: "tts_scroll_while") as? Bool ?? true
         self.pauseLevel = defaults.object(forKey: "tts_pause_level") as? Int ?? 2
         super.init()
         synthesizer.delegate = self
@@ -107,6 +112,39 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         configureAudioSession()
         updateNowPlaying()
         speakCurrent()
+    }
+
+    func start(bookTitle: String, chapterTitle: String, html: String, startFraction: Float) {
+        let extracted = extractSentences(fromHtml: html)
+        let idx = Self.sentenceIndex(in: extracted, forFraction: startFraction)
+        start(bookTitle: bookTitle, chapterTitle: chapterTitle, html: html, startIndex: idx)
+    }
+
+    func sentenceText(at index: Int) -> String? {
+        guard index >= 0 && index < sentences.count else { return nil }
+        return sentences[index]
+    }
+
+    func fraction(forSentenceIndex index: Int) -> Float {
+        guard !sentences.isEmpty else { return 0 }
+        let clamped = max(0, min(index, sentences.count - 1))
+        let totalChars = max(1, sentences.reduce(0) { $0 + $1.count })
+        let prefixChars = sentences.prefix(clamped).reduce(0) { $0 + $1.count }
+        return Float(prefixChars) / Float(totalChars)
+    }
+
+    private static func sentenceIndex(in sentences: [String], forFraction fraction: Float) -> Int {
+        guard !sentences.isEmpty else { return 0 }
+        let f = max(0, min(1, fraction))
+        if f <= 0.005 { return 0 }
+        let totalChars = max(1, sentences.reduce(0) { $0 + $1.count })
+        let target = Int(Float(totalChars) * f)
+        var acc = 0
+        for (i, s) in sentences.enumerated() {
+            acc += s.count
+            if acc >= target { return i }
+        }
+        return max(0, sentences.count - 1)
     }
 
     func togglePlayPause() {

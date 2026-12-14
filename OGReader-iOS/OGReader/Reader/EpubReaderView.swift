@@ -1367,16 +1367,29 @@ struct EpubReaderView: View {
         }
         guard let pkg, spineIndex < pkg.spine.count else { return }
         let doc = ChapterLoader.load(bookId: bookId, path: pkg.spine[spineIndex].path)
+        ReadAloudEngine.shared.onHighlightSentence = { idx in
+            guard ReadAloudEngine.shared.scrollWhileAloud else { return }
+            let snippet = ReadAloudEngine.shared.sentenceText(at: idx) ?? ""
+            let frac = ReadAloudEngine.shared.fraction(forSentenceIndex: idx)
+            let data = try? JSONSerialization.data(withJSONObject: [snippet], options: [])
+            let jsSnippet: String
+            if let data, let s = String(data: data, encoding: .utf8), s.count >= 2 {
+                jsSnippet = String(s.dropFirst().dropLast())
+            } else {
+                jsSnippet = "\"\""
+            }
+            webBridge.eval("window.Reader && window.Reader.followText(\(jsSnippet), \(frac));")
+        }
         ReadAloudEngine.shared.onFinishChapter = {
             if spineIndex + 1 < pkg.spine.count {
                 loadChapter(spineIndex + 1, start: 0)
                 let nextDoc = ChapterLoader.load(bookId: bookId, path: pkg.spine[spineIndex].path)
-                ReadAloudEngine.shared.start(bookTitle: book?.title ?? "", chapterTitle: currentChapterTitle, html: nextDoc.bodyHtml, startIndex: 0)
+                ReadAloudEngine.shared.start(bookTitle: book?.title ?? "", chapterTitle: currentChapterTitle, html: nextDoc.bodyHtml, startFraction: 0)
             } else {
                 ReadAloudEngine.shared.stop()
             }
         }
-        ReadAloudEngine.shared.start(bookTitle: book?.title ?? "", chapterTitle: currentChapterTitle, html: doc.bodyHtml, startIndex: 0)
+        ReadAloudEngine.shared.start(bookTitle: book?.title ?? "", chapterTitle: currentChapterTitle, html: doc.bodyHtml, startFraction: chapterFraction)
     }
 
     private func runBookSearch() {
