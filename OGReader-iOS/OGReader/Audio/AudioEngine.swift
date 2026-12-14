@@ -959,7 +959,7 @@ final class AudioPlaybackManager {
                     if d.isFinite && d > 0 {
                         self.durationSec = d
                     }
-                    if self.playing, let p, p.rate == 0 {
+                    if self.playing, p.rate == 0 {
                         p.play()
                         if self.rate != 1.0 { p.rate = self.rate }
                     }
