@@ -607,11 +607,15 @@ final class AudioPlaybackManager {
             let clamped = max(0.5, min(2.0, rate))
             if rate != clamped { rate = clamped; return }
             UserDefaults.standard.set(clamped, forKey: "audio_speed")
-            if playing { player?.rate = clamped }
+            if playing {
+                player?.rate = clamped
+                audioPlayer?.rate = clamped
+            }
         }
     }
 
     private var player: AVPlayer?
+    private var audioPlayer: AVAudioPlayer?
     private var web: BookOasisWeb?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
@@ -647,6 +651,19 @@ final class AudioPlaybackManager {
     }
 
     func togglePlayPause() {
+        if let ap = audioPlayer {
+            if playing {
+                ap.pause()
+                playing = false
+                saveNow(completed: false)
+            } else {
+                ap.rate = rate
+                ap.play()
+                playing = true
+            }
+            updateNowPlaying()
+            return
+        }
         guard let player else { return }
         if playing {
             player.pause()
@@ -661,9 +678,16 @@ final class AudioPlaybackManager {
     }
 
     func seek(toSeconds sec: Double) {
-        let target = CMTime(seconds: max(0, sec), preferredTimescale: 600)
+        let clamped = max(0, sec)
+        if let ap = audioPlayer {
+            ap.currentTime = min(clamped, max(0, ap.duration > 0 ? ap.duration - 0.1 : clamped))
+            positionSec = ap.currentTime
+            updateNowPlaying()
+            return
+        }
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
         player?.seek(to: target)
-        positionSec = max(0, sec)
+        positionSec = clamped
         updateNowPlaying()
     }
 
@@ -708,6 +732,7 @@ final class AudioPlaybackManager {
         sleepTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(minutes * 60), repeats: false) { [weak self] _ in
             Task { @MainActor in
                 self?.player?.pause()
+                self?.audioPlayer?.pause()
                 self?.playing = false
                 self?.sleepAt = nil
                 self?.saveNow(completed: false)
@@ -724,9 +749,13 @@ final class AudioPlaybackManager {
     func close() {
         saveNow(completed: false)
         cleanupObservers()
+        audioPlayer?.stop()
+        audioPlayer = nil
         if let tmp = tempDecryptedURL { try? FileManager.default.removeItem(at: tmp); tempDecryptedURL = nil }
         player?.pause()
         player = nil
+        audioPlayer?.stop()
+        audioPlayer = nil
         book = nil
         playing = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -735,6 +764,8 @@ final class AudioPlaybackManager {
     private func loadAndPlay(track index: Int, atSeconds sec: Double, autoPlay: Bool, forceTempFile: Bool = false) {
         guard let book, index < book.tracks.count else { return }
         cleanupObservers()
+        audioPlayer?.stop()
+        audioPlayer = nil
         if let tmp = tempDecryptedURL { try? FileManager.default.removeItem(at: tmp); tempDecryptedURL = nil }
 
         playGeneration += 1
@@ -748,19 +779,25 @@ final class AudioPlaybackManager {
         Task {
             do {
                 let item: AVPlayerItem
+                var localFileURL: URL? = nil
                 var createdLoader: AuthenticatedStreamResourceLoader?
                 let keptURL = AudioDownloadManager.shared.localFileURL(bookRowId: book.rowId, trackId: track.id)
                 if let keptURL, FileManager.default.fileExists(atPath: keptURL.path) {
                     let dec = try MediaCrypt.decryptFileToTemp(keptURL)
                     await MainActor.run { self.tempDecryptedURL = dec }
+                    localFileURL = dec
                     item = AVPlayerItem(url: dec)
                 } else if let localPath = track.localPath, FileManager.default.fileExists(atPath: localPath) {
-                    item = AVPlayerItem(url: URL(fileURLWithPath: localPath))
+                    let u = URL(fileURLWithPath: localPath)
+                    localFileURL = u
+                    item = AVPlayerItem(url: u)
                 } else if let uriStr = track.uri, let u = URL(string: uriStr) {
+                    if u.isFileURL { localFileURL = u }
                     item = AVPlayerItem(url: u)
                 } else if !forceTempFile, let cached = Self.cachedTrackURL(bookId: book.id, trackId: track.id) {
                     Mp4Headers.dropProtectionHeaders(inFileAt: cached)
                     await MainActor.run { self.statusNote = nil }
+                    localFileURL = cached
                     item = AVPlayerItem(url: cached)
                 } else if let web {
                     let streamPath = "/api/media/audiobooks/\(book.id)/tracks/\(track.id)/stream"
@@ -777,6 +814,7 @@ final class AudioPlaybackManager {
                             if cached == tmpFile { self.tempDecryptedURL = tmpFile }
                             self.statusNote = nil
                         }
+                        localFileURL = cached
                         item = AVPlayerItem(url: cached)
                     } else {
                         await MainActor.run { self.statusNote = "스트리밍 연결 중..." }
@@ -806,7 +844,7 @@ final class AudioPlaybackManager {
                     let p = AVPlayer(playerItem: item)
                     p.automaticallyWaitsToMinimizeStalling = false
                     self.player = p
-                    self.attachObservers(to: p, item: item, trackIndex: index, seekSec: sec, autoPlay: autoPlay, canFallbackToTemp: !forceTempFile)
+                    self.attachObservers(to: p, item: item, trackIndex: index, seekSec: sec, autoPlay: autoPlay, canFallbackToTemp: !forceTempFile, localURL: localFileURL)
                     if sec > 0 {
                         let tol = CMTime(seconds: 2, preferredTimescale: 600)
                         p.seek(to: CMTime(seconds: sec, preferredTimescale: 600), toleranceBefore: tol, toleranceAfter: tol)
@@ -896,7 +934,7 @@ final class AudioPlaybackManager {
         return msg
     }
 
-    private func attachObservers(to p: AVPlayer, item: AVPlayerItem, trackIndex: Int, seekSec: Double, autoPlay: Bool, canFallbackToTemp: Bool) {
+    private func attachObservers(to p: AVPlayer, item: AVPlayerItem, trackIndex: Int, seekSec: Double, autoPlay: Bool, canFallbackToTemp: Bool, localURL: URL? = nil) {
         lastTickDate = Date()
         statusObserver = item.observe(\.status, options: [.initial, .new]) { [weak self, weak p] it, _ in
             Task { @MainActor in
@@ -908,8 +946,15 @@ final class AudioPlaybackManager {
                         self.loadAndPlay(track: trackIndex, atSeconds: seekSec, autoPlay: autoPlay, forceTempFile: true)
                         return
                     }
+                    if let localURL, self.tryFallbackAudioPlayer(url: localURL, atSeconds: seekSec, autoPlay: autoPlay, originalError: it.error) {
+                        return
+                    }
                     self.statusNote = nil
-                    self.error = Self.describeError(it.error)
+                    if let localURL {
+                        self.error = "\(Self.describeError(it.error)) | \(Self.fileDiagnostic(url: localURL))"
+                    } else {
+                        self.error = Self.describeError(it.error)
+                    }
                     self.playing = false
                 case .readyToPlay:
                     self.statusNote = nil
@@ -933,9 +978,15 @@ final class AudioPlaybackManager {
             if canFallbackToTemp && self.book != nil && self.web != nil {
                 self.statusNote = "보호 헤더 정리 후 재생 중... (\(Self.describeError(err)))"
                 self.loadAndPlay(track: trackIndex, atSeconds: max(seekSec, self.positionSec), autoPlay: autoPlay, forceTempFile: true)
+            } else if let localURL, self.tryFallbackAudioPlayer(url: localURL, atSeconds: max(seekSec, self.positionSec), autoPlay: autoPlay, originalError: err) {
+                return
             } else {
                 self.statusNote = nil
-                self.error = Self.describeError(err)
+                if let localURL {
+                    self.error = "\(Self.describeError(err)) | \(Self.fileDiagnostic(url: localURL))"
+                } else {
+                    self.error = Self.describeError(err)
+                }
                 self.playing = false
             }
         }
@@ -1010,6 +1061,78 @@ final class AudioPlaybackManager {
         positionTimer = nil
         resourceLoader?.cancelAll()
         resourceLoader = nil
+    }
+
+    private func tryFallbackAudioPlayer(url: URL, atSeconds sec: Double, autoPlay: Bool, originalError: Error?) -> Bool {
+        do {
+            let ap = try AVAudioPlayer(contentsOf: url)
+            ap.enableRate = true
+            ap.rate = self.rate
+            ap.currentTime = max(0, min(sec, max(0, ap.duration - 0.1)))
+            guard ap.prepareToPlay() else { return false }
+
+            cleanupObservers()
+            player?.pause()
+            player = nil
+            audioPlayer = ap
+            statusNote = nil
+            error = nil
+            if ap.duration > 0 { durationSec = ap.duration }
+            positionSec = ap.currentTime
+            if autoPlay {
+                ap.play()
+                playing = true
+            }
+            lastTickDate = Date()
+            updateNowPlaying()
+
+            positionTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self, weak ap] _ in
+                Task { @MainActor in
+                    guard let self, let ap, self.audioPlayer === ap else { return }
+                    if ap.duration > 0 { self.durationSec = ap.duration }
+                    self.positionSec = max(0, ap.currentTime)
+                    let now = Date()
+                    if self.playing && ap.isPlaying {
+                        let dt = now.timeIntervalSince(self.lastTickDate)
+                        if dt > 0 && dt < 2.0 { self.listenedAccum += dt }
+                    }
+                    self.lastTickDate = now
+                    if self.playing && now.timeIntervalSince(self.lastSavedAt) >= 15 {
+                        self.saveNow(completed: false)
+                    }
+                    self.updateNowPlaying()
+                    if self.playing && !ap.isPlaying && ap.duration > 0 && ap.currentTime >= ap.duration - 0.6 {
+                        if self.sleepAtTrackEnd {
+                            self.sleepAtTrackEnd = false
+                            self.playing = false
+                            self.saveNow(completed: false)
+                        } else if let book = self.book, self.trackIndex + 1 < book.tracks.count {
+                            self.selectTrack(self.trackIndex + 1)
+                        } else {
+                            self.playing = false
+                            self.saveNow(completed: true)
+                        }
+                    }
+                }
+            }
+            return true
+        } catch {
+            self.statusNote = nil
+            self.error = "\(Self.describeError(originalError)) / AP:\(Self.describeError(error)) | \(Self.fileDiagnostic(url: url))"
+            return false
+        }
+    }
+
+    private static func fileDiagnostic(url: URL) -> String {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let sz = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+        let mb = sz >= 0 ? String(format: "%.1fMB", Double(sz) / (1024 * 1024)) : "?"
+        var headHex = ""
+        if let fh = try? FileHandle(forReadingFrom: url), let d = try? fh.read(upToCount: 16) {
+            try? fh.close()
+            headHex = d.map { String(format: "%02x", $0) }.joined()
+        }
+        return "[\(url.pathExtension) \(mb) \(headHex)]"
     }
 
     private func saveNow(completed: Bool) {
