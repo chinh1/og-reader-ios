@@ -1127,72 +1127,68 @@
     setTurn: function (t) { turn = t; },
     jumpBy: function (k) { stopSlide(); page = Math.max(0, Math.min(total - 1, page + k)); vp.scrollLeft = page * W(); report(); },
     clearTtsHighlight: function () {
+      if (ttsLayer) ttsLayer.innerHTML = '';
       var el = document.getElementById('og-tts-hl');
       if (el) el.innerHTML = '';
     },
     followText: function (sentence, fallbackFrac, shouldFollow) {
       var follow = shouldFollow !== false;
-      var hl = document.getElementById('og-tts-hl');
-      if (!hl && document.body) {
-        hl = document.createElement('div');
-        hl.id = 'og-tts-hl';
-        hl.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2;';
-        document.body.appendChild(hl);
+      var root = book || document.body;
+      if (!ttsLayer || ttsLayer.parentNode !== root) {
+        ttsLayer = document.createElement('div');
+        ttsLayer.id = 'ttsbg';
+        root.appendChild(ttsLayer);
       }
-      if (hl) hl.innerHTML = '';
+      ttsLayer.innerHTML = '';
 
       var full = (sentence || '').replace(/\s+/g, ' ').trim();
-      var anchor = full.slice(0, 18);
+      var anchor = full.replace(/\s+/g, '').slice(0, 14);
       var range = null;
-      if (anchor.length >= 3 && document.body) {
-        var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
-        var nodes = [];
+      if (anchor.length >= 2 && root) {
+        var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+        var entries = [];
+        var compact = '';
         var n;
         while ((n = w.nextNode())) {
-          if (n.parentElement && n.parentElement.closest('#og-tts-hl')) continue;
-          nodes.push(n);
-        }
-        for (var i = 0; i < nodes.length; i++) {
-          var raw = nodes[i].nodeValue || '';
-          var norm = raw.replace(/\s+/g, ' ');
-          var pos = norm.indexOf(anchor);
-          if (pos >= 0) {
-            var rawStart = raw.indexOf(anchor.slice(0, 6));
-            if (rawStart < 0) rawStart = 0;
-            range = document.createRange();
-            range.setStart(nodes[i], Math.min(rawStart, raw.length));
-            var rem = full.length - (norm.length - pos);
-            var endNode = nodes[i];
-            var endOff = raw.length;
-            if (rem <= 0) {
-              endOff = Math.min(raw.length, rawStart + full.length);
-            } else {
-              for (var j = i + 1; j < nodes.length && rem > 0; j++) {
-                var nr = nodes[j].nodeValue || '';
-                endNode = nodes[j];
-                if (nr.length >= rem) { endOff = rem; rem = 0; }
-                else { endOff = nr.length; rem -= nr.length; }
-              }
+          if (n.parentElement && n.parentElement.closest('#ttsbg,#hlbar')) continue;
+          var raw = n.nodeValue || '';
+          for (var c = 0; c < raw.length; c++) {
+            var ch = raw[c];
+            if (!/\s/.test(ch)) {
+              entries.push({ node: n, off: c });
+              compact += ch;
             }
-            range.setEnd(endNode, Math.min(endOff, (endNode.nodeValue || '').length));
-            break;
           }
+        }
+        var idx = compact.indexOf(anchor);
+        if (idx >= 0) {
+          var fullCompactLen = full.replace(/\s+/g, '').length;
+          var startE = entries[idx];
+          var endIdx = Math.min(entries.length - 1, idx + Math.max(0, fullCompactLen - 1));
+          var endE = entries[endIdx];
+          range = document.createRange();
+          range.setStart(startE.node, startE.off);
+          range.setEnd(endE.node, endE.off + 1);
         }
       }
 
       function paintRange(r) {
-        if (!hl || !r) return;
-        hl.innerHTML = '';
-        var rects = r.getClientRects();
-        var ox = paged ? vp.scrollLeft : window.scrollX;
-        var oy = paged ? vp.scrollTop : window.scrollY;
-        var bg = dark ? 'rgba(245, 180, 40, 0.36)' : 'rgba(255, 196, 45, 0.45)';
-        for (var k = 0; k < rects.length; k++) {
-          var rc = rects[k];
+        if (!ttsLayer || !r) return;
+        ttsLayer.innerHTML = '';
+        var rs = r.getClientRects(), bb = root.getBoundingClientRect(), prev = null;
+        for (var k = 0; k < rs.length; k++) {
+          var rc = rs[k];
           if (rc.width < 1 || rc.height < 1) continue;
-          var box = document.createElement('div');
-          box.style.cssText = 'position:absolute;left:' + (rc.left + ox - 2) + 'px;top:' + (rc.top + oy - 1) + 'px;width:' + (rc.width + 4) + 'px;height:' + (rc.height + 2) + 'px;background:' + bg + ';border-radius:4px;pointer-events:none;';
-          hl.appendChild(box);
+          if (prev && rc.left >= prev.left - 0.5 && rc.right <= prev.right + 0.5 && rc.top >= prev.top - 0.5 && rc.bottom <= prev.bottom + 0.5) continue;
+          prev = rc;
+          var d = document.createElement('div');
+          d.style.left = (rc.left - bb.left + (paged ? vp.scrollLeft : 0)) + 'px';
+          d.style.top = (rc.top - bb.top + (root.scrollTop || 0)) + 'px';
+          d.style.width = (rc.width + 2) + 'px';
+          d.style.height = rc.height + 'px';
+          d.style.background = dark ? 'rgba(245, 180, 40, 0.36)' : 'rgba(255, 196, 45, 0.45)';
+          d.style.borderRadius = '4px';
+          ttsLayer.appendChild(d);
         }
       }
 
