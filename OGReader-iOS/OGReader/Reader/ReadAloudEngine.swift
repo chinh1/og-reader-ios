@@ -64,6 +64,7 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
 
     var onFinishChapter: (() -> Void)?
     var onHighlightSentence: ((Int) -> Void)?
+    var onStop: (() -> Void)?
 
     private var sentences: [String] = []
     private var sleepTimer: Timer?
@@ -179,6 +180,7 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         sleepAt = nil
         stopSpeakingOnly()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        onStop?()
     }
 
     func setSleepTimer(minutes: Int) {

@@ -1368,7 +1368,6 @@ struct EpubReaderView: View {
         guard let pkg, spineIndex < pkg.spine.count else { return }
         let doc = ChapterLoader.load(bookId: bookId, path: pkg.spine[spineIndex].path)
         ReadAloudEngine.shared.onHighlightSentence = { idx in
-            guard ReadAloudEngine.shared.scrollWhileAloud else { return }
             let snippet = ReadAloudEngine.shared.sentenceText(at: idx) ?? ""
             let frac = ReadAloudEngine.shared.fraction(forSentenceIndex: idx)
             let data = try? JSONSerialization.data(withJSONObject: [snippet], options: [])
@@ -1378,7 +1377,11 @@ struct EpubReaderView: View {
             } else {
                 jsSnippet = "\"\""
             }
-            bridge.eval("window.Reader && window.Reader.followText(\(jsSnippet), \(frac));")
+            let follow = ReadAloudEngine.shared.scrollWhileAloud ? "true" : "false"
+            bridge.eval("window.Reader && window.Reader.followText(\(jsSnippet), \(frac), \(follow));")
+        }
+        ReadAloudEngine.shared.onStop = {
+            bridge.eval("window.Reader && window.Reader.clearTtsHighlight();")
         }
         ReadAloudEngine.shared.onFinishChapter = {
             if spineIndex + 1 < pkg.spine.count {
