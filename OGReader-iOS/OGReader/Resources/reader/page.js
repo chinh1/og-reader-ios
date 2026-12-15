@@ -1139,6 +1139,7 @@
         ttsLayer.id = 'ttsbg';
         root.appendChild(ttsLayer);
       }
+      ttsLayer.style.zIndex = '2';
       ttsLayer.innerHTML = '';
 
       var full = (sentence || '').replace(/\s+/g, ' ').trim();
@@ -1182,11 +1183,11 @@
           if (prev && rc.left >= prev.left - 0.5 && rc.right <= prev.right + 0.5 && rc.top >= prev.top - 0.5 && rc.bottom <= prev.bottom + 0.5) continue;
           prev = rc;
           var d = document.createElement('div');
-          d.style.left = (rc.left - bb.left + (paged ? vp.scrollLeft : 0)) + 'px';
-          d.style.top = (rc.top - bb.top + (root.scrollTop || 0)) + 'px';
-          d.style.width = (rc.width + 2) + 'px';
-          d.style.height = rc.height + 'px';
-          d.style.background = dark ? 'rgba(245, 180, 40, 0.36)' : 'rgba(255, 196, 45, 0.45)';
+          d.style.left = (rc.left - bb.left - 2) + 'px';
+          d.style.top = (rc.top - bb.top - 1) + 'px';
+          d.style.width = (rc.width + 4) + 'px';
+          d.style.height = (rc.height + 2) + 'px';
+          d.style.background = dark ? 'rgba(245, 180, 40, 0.32)' : 'rgba(255, 196, 45, 0.38)';
           d.style.borderRadius = '4px';
           ttsLayer.appendChild(d);
         }
