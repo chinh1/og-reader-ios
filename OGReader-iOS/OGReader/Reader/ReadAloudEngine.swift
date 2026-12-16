@@ -259,8 +259,12 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
                     if Task.isCancelled { return }
                     await MainActor.run {
                         self.statusError = nil
-                        self.playAzureFile(wavURL)
-                        self.prefetchNextPhonon(after: idx, voice: voice)
+                        if let wavURL {
+                            self.playAzureFile(wavURL)
+                            self.prefetchNextPhonon(after: idx, voice: voice)
+                        } else {
+                            self.advanceAfterPause()
+                        }
                     }
                 } catch {
                     if Task.isCancelled { return }

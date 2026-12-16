@@ -115,8 +115,11 @@ final class PhononTTSEngine: NSObject {
         try? FileManager.default.removeItem(at: Self.cacheRoot)
     }
 
-    func synthesizeWAV(text: String, voice: PhononVoice) async throws -> URL {
+    func synthesizeWAV(text: String, voice: PhononVoice) async throws -> URL? {
         let cleaned = Self.cleanTextForPhonon(text)
+        guard cleaned.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) else {
+            return nil
+        }
         let hashInput = "phonon-40m-ko|\(voice.rawValue)|\(cleaned)"
         let digest = SHA256.hash(data: Data(hashInput.utf8)).map { String(format: "%02x", $0) }.joined()
         let outURL = Self.audioCacheDir.appendingPathComponent("\(digest).wav")
@@ -127,19 +130,29 @@ final class PhononTTSEngine: NSObject {
         try await ensureReady(voice: voice)
 
         let reqId = UUID().uuidString
-        let wavData: Data = try await withCheckedThrowingContinuation { cont in
-            synthContinuations[reqId] = cont
-            let escapedText = Self.jsStringLiteral(cleaned)
-            let escapedVoice = Self.jsStringLiteral(voice.rawValue)
-            let escapedId = Self.jsStringLiteral(reqId)
-            let js = "window.ogSynth(\(escapedId), \(escapedText), \(escapedVoice));"
-            webView?.evaluateJavaScript(js) { [weak self] _, err in
-                if let err, let self, let pending = self.synthContinuations.removeValue(forKey: reqId) {
-                    pending.resume(throwing: err)
+        let wavData: Data?
+        do {
+            wavData = try await withCheckedThrowingContinuation { cont in
+                synthContinuations[reqId] = cont
+                let escapedText = Self.jsStringLiteral(cleaned)
+                let escapedVoice = Self.jsStringLiteral(voice.rawValue)
+                let escapedId = Self.jsStringLiteral(reqId)
+                let js = "window.ogSynth(\(escapedId), \(escapedText), \(escapedVoice));"
+                webView?.evaluateJavaScript(js) { [weak self] _, err in
+                    if let err, let self, let pending = self.synthContinuations.removeValue(forKey: reqId) {
+                        pending.resume(throwing: err)
+                    }
                 }
             }
+        } catch {
+            let msg = error.localizedDescription.lowercased()
+            if msg.contains("nothing to synthesize") || msg.contains("text is empty") {
+                return nil
+            }
+            throw error
         }
 
+        guard let wavData else { return nil }
         try wavData.write(to: outURL, options: .atomic)
         pruneAudioCacheIfNeeded(keeping: outURL)
         return outURL
