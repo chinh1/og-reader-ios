@@ -106,7 +106,11 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     var hasAzureKey: Bool { !azureKey.isEmpty }
 
     var geminiKey: String {
-        get { SecureStore.shared.get("gemini_tts_key") ?? "" }
+        get {
+            let own = (SecureStore.shared.get("gemini_tts_key") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !own.isEmpty { return own }
+            return AiPrefs.shared.key(for: .gemini).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         set { SecureStore.shared.put("gemini_tts_key", newValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
