@@ -83,6 +83,7 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     var onStop: (() -> Void)?
 
     private var sentences: [String] = []
+    private var sentenceIsDialogue: [Bool] = []
     private var sleepTimer: Timer?
     private var stepTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
@@ -122,7 +123,9 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         stopSpeakingOnly()
         self.bookTitle = bookTitle
         self.chapterTitle = chapterTitle
-        self.sentences = extractSentences(fromHtml: html)
+        let extracted = extractSentences(fromHtml: html)
+        self.sentences = extracted.map(\.text)
+        self.sentenceIsDialogue = extracted.map(\.isDialogue)
         self.totalSentences = sentences.count
         self.currentSentenceIndex = max(0, min(startIndex, max(0, sentences.count - 1)))
         self.isActive = true
@@ -134,7 +137,7 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     }
 
     func start(bookTitle: String, chapterTitle: String, html: String, startFraction: Float) {
-        let extracted = extractSentences(fromHtml: html)
+        let extracted = extractSentences(fromHtml: html).map(\.text)
         let idx = Self.sentenceIndex(in: extracted, forFraction: startFraction)
         start(bookTitle: bookTitle, chapterTitle: chapterTitle, html: html, startIndex: idx)
     }
@@ -271,8 +274,9 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         } else if usePhonon {
             let narrator = PhononVoice(rawValue: phononVoice) ?? .hyesun
             let dialogue = PhononVoice(rawValue: phononDialogueVoice) ?? .yerin
-            let voice = Self.voiceForSegment(raw, narrator: narrator, dialogue: dialogue, splitEnabled: phononSplitDialogue)
             let idx = currentSentenceIndex
+            let isDlg = idx < sentenceIsDialogue.count ? sentenceIsDialogue[idx] : false
+            let voice = (phononSplitDialogue && isDlg) ? dialogue : narrator
             stepTask = Task {
                 do {
                     let wavURL = try await PhononTTSEngine.shared.synthesizeWAV(text: text, voice: voice)
@@ -299,15 +303,6 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         }
     }
 
-    private static func voiceForSegment(_ raw: String, narrator: PhononVoice, dialogue: PhononVoice, splitEnabled: Bool) -> PhononVoice {
-        guard splitEnabled else { return narrator }
-        let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let first = t.first, "“\"「『".contains(first) {
-            return dialogue
-        }
-        return narrator
-    }
-
     private func prefetchNextPhonon(after idx: Int) {
         prefetchTask?.cancel()
         let nextIdx = idx + 1
@@ -317,7 +312,8 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         guard !nextText.isEmpty else { return }
         let narrator = PhononVoice(rawValue: phononVoice) ?? .hyesun
         let dialogue = PhononVoice(rawValue: phononDialogueVoice) ?? .yerin
-        let voice = Self.voiceForSegment(nextRaw, narrator: narrator, dialogue: dialogue, splitEnabled: phononSplitDialogue)
+        let isDlg = nextIdx < sentenceIsDialogue.count ? sentenceIsDialogue[nextIdx] : false
+        let voice = (phononSplitDialogue && isDlg) ? dialogue : narrator
         prefetchTask = Task {
             _ = try? await PhononTTSEngine.shared.synthesizeWAV(text: nextText, voice: voice)
         }
@@ -420,60 +416,61 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
 
     // MARK: - Text Normalization & Sentence Splitting
 
-    private func extractSentences(fromHtml html: String) -> [String] {
+    private func extractSentences(fromHtml html: String) -> [(text: String, isDialogue: Bool)] {
         let plain = ChapterText.extract(fromHtml: html)
-        var rawSentences: [String] = []
+        var out: [(text: String, isDialogue: Bool)] = []
         for para in plain.components(separatedBy: "\n") {
             let trimmed = para.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
-            var current = ""
-            for ch in trimmed {
-                current.append(ch)
-                if ".!?。！？…".contains(ch) && current.count >= 25 {
-                    rawSentences.append(current.trimmingCharacters(in: .whitespaces))
-                    current = ""
-                } else if current.count >= 240 && ",，、".contains(ch) {
-                    rawSentences.append(current.trimmingCharacters(in: .whitespaces))
-                    current = ""
-                } else if current.count >= 380 && ch == " " {
-                    rawSentences.append(current.trimmingCharacters(in: .whitespaces))
-                    current = ""
+            for chunk in Self.splitDialogueQuotes(trimmed) {
+                var current = ""
+                for ch in chunk.text {
+                    current.append(ch)
+                    if ".!?。！？…".contains(ch) && current.count >= 25 {
+                        let s = current.trimmingCharacters(in: .whitespaces)
+                        if !s.isEmpty { out.append((s, chunk.isDialogue)) }
+                        current = ""
+                    } else if current.count >= 240 && ",，、".contains(ch) {
+                        let s = current.trimmingCharacters(in: .whitespaces)
+                        if !s.isEmpty { out.append((s, chunk.isDialogue)) }
+                        current = ""
+                    } else if current.count >= 380 && ch == " " {
+                        let s = current.trimmingCharacters(in: .whitespaces)
+                        if !s.isEmpty { out.append((s, chunk.isDialogue)) }
+                        current = ""
+                    }
                 }
+                let rem = current.trimmingCharacters(in: .whitespaces)
+                if !rem.isEmpty { out.append((rem, chunk.isDialogue)) }
             }
-            let rem = current.trimmingCharacters(in: .whitespaces)
-            if !rem.isEmpty { rawSentences.append(rem) }
-        }
-        var out: [String] = []
-        for s in rawSentences {
-            out.append(contentsOf: Self.splitDialogueQuotes(s))
         }
         return out
     }
 
-    private static func splitDialogueQuotes(_ text: String) -> [String] {
+    private static func splitDialogueQuotes(_ text: String) -> [(text: String, isDialogue: Bool)] {
         let pattern = #"[“"「『][^”"」』]+[”"」』]"#
-        guard let rx = try? NSRegularExpression(pattern: pattern) else { return [text] }
+        guard let rx = try? NSRegularExpression(pattern: pattern) else { return [(text, false)] }
         let ns = text as NSString
         let matches = rx.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return [text] }
+        guard !matches.isEmpty else { return [(text, false)] }
 
-        var parts: [String] = []
+        var parts: [(text: String, isDialogue: Bool)] = []
         var cursor = 0
         for m in matches {
             if m.range.location > cursor {
                 let before = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !before.isEmpty { parts.append(before) }
+                if !before.isEmpty { parts.append((before, false)) }
             }
             let quote = ns.substring(with: m.range).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !quote.isEmpty { parts.append(quote) }
+            if !quote.isEmpty { parts.append((quote, true)) }
             cursor = m.range.location + m.range.length
         }
         if cursor < ns.length {
             let after = ns.substring(from: cursor).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !after.isEmpty { parts.append(after) }
+            if !after.isEmpty { parts.append((after, false)) }
         }
-        return parts.isEmpty ? [text] : parts
+        return parts.isEmpty ? [(text, false)] : parts
     }
 
     private func normalizeForSpeech(_ raw: String) -> String {
