@@ -783,6 +783,37 @@ struct EpubReaderView: View {
                     }
                 }
 
+                Section("Gemini AI 연기 음성 (선택 · 무료 API 키)") {
+                    Toggle("Gemini AI 지문/대사 감정 연기", isOn: Binding(
+                        get: { ReadAloudEngine.shared.useGemini },
+                        set: { ReadAloudEngine.shared.useGemini = $0 }
+                    ))
+                    if ReadAloudEngine.shared.useGemini {
+                        SecureField("Gemini API Key (AI Studio)", text: Binding(
+                            get: { ReadAloudEngine.shared.geminiKey },
+                            set: { ReadAloudEngine.shared.geminiKey = $0 }
+                        ))
+                        Picker("지문 목소리", selection: Binding(
+                            get: { ReadAloudEngine.shared.geminiNarratorVoice },
+                            set: { ReadAloudEngine.shared.geminiNarratorVoice = $0 }
+                        )) {
+                            ForEach(ReadAloudEngine.geminiVoices, id: \.self) { v in
+                                Text(v).tag(v)
+                            }
+                        }
+                        Picker("대사 목소리", selection: Binding(
+                            get: { ReadAloudEngine.shared.geminiDialogueVoice },
+                            set: { ReadAloudEngine.shared.geminiDialogueVoice = $0 }
+                        )) {
+                            ForEach(ReadAloudEngine.geminiVoices, id: \.self) { v in
+                                Text(v).tag(v)
+                            }
+                        }
+                        Text("무료 API 키 한도 초과(429) 시 자동으로 Phonon 음성으로 전환됩니다.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("시스템 목소리 선택") {
                     Picker("시스템 목소리", selection: Binding(
                         get: { ReadAloudEngine.shared.selectedVoiceId },

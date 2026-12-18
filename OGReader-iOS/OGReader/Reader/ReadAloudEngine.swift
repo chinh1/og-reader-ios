@@ -38,6 +38,15 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     var useAzure: Bool {
         didSet { defaults.set(useAzure, forKey: "tts_azure_on") }
     }
+    var useGemini: Bool {
+        didSet { defaults.set(useGemini, forKey: "tts_gemini_on") }
+    }
+    var geminiNarratorVoice: String {
+        didSet { defaults.set(geminiNarratorVoice, forKey: "tts_gemini_narrator") }
+    }
+    var geminiDialogueVoice: String {
+        didSet { defaults.set(geminiDialogueVoice, forKey: "tts_gemini_dialogue") }
+    }
     var usePhonon: Bool {
         didSet { defaults.set(usePhonon, forKey: "tts_phonon_on") }
     }
@@ -76,6 +85,9 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         self.pitch = defaults.object(forKey: "tts_pitch") as? Float ?? 1.0
         self.selectedVoiceId = defaults.string(forKey: "tts_voice_id") ?? ""
         self.useAzure = defaults.bool(forKey: "tts_azure_on")
+        self.useGemini = defaults.bool(forKey: "tts_gemini_on")
+        self.geminiNarratorVoice = defaults.string(forKey: "tts_gemini_narrator") ?? "Kore"
+        self.geminiDialogueVoice = defaults.string(forKey: "tts_gemini_dialogue") ?? "Puck"
         self.usePhonon = defaults.object(forKey: "tts_phonon_on") as? Bool ?? true
         self.phononVoice = defaults.string(forKey: "tts_phonon_voice") ?? PhononVoice.hyesun.rawValue
         self.azureRegion = defaults.string(forKey: "tts_azure_region") ?? "koreacentral"
@@ -92,6 +104,15 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     }
 
     var hasAzureKey: Bool { !azureKey.isEmpty }
+
+    var geminiKey: String {
+        get { SecureStore.shared.get("gemini_tts_key") ?? "" }
+        set { SecureStore.shared.put("gemini_tts_key", newValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    var hasGeminiKey: Bool { !geminiKey.isEmpty }
+
+    static let geminiVoices = ["Kore", "Aoede", "Charon", "Fenrir", "Puck", "Zephyr"]
 
     func availableSystemVoices() -> [AVSpeechSynthesisVoice] {
         let all = AVSpeechSynthesisVoice.speechVoices()
@@ -235,7 +256,30 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
             return
         }
 
-        if useAzure && hasAzureKey {
+        if useGemini && hasGeminiKey {
+            let idx = currentSentenceIndex
+            stepTask = Task {
+                do {
+                    let wavURL = try await fetchGeminiWAV(text: text)
+                    if Task.isCancelled { return }
+                    await MainActor.run {
+                        self.statusError = nil
+                        if let wavURL {
+                            self.playAzureFile(wavURL)
+                            self.prefetchNextGemini(after: idx)
+                        } else {
+                            self.advanceAfterPause()
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    await MainActor.run {
+                        self.statusError = "Gemini 한도/오류(\(error.localizedDescription)): 대체 음성 전환"
+                        self.speakWithPhononOrSystem(text, at: idx)
+                    }
+                }
+            }
+        } else if useAzure && hasAzureKey {
             stepTask = Task {
                 do {
                     let mp3URL = try await fetchAzureMP3(text: text)
@@ -250,9 +294,14 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
                     }
                 }
             }
-        } else if usePhonon {
+        } else {
+            speakWithPhononOrSystem(text, at: currentSentenceIndex)
+        }
+    }
+
+    private func speakWithPhononOrSystem(_ text: String, at idx: Int) {
+        if usePhonon {
             let voice = PhononVoice(rawValue: phononVoice) ?? .hyesun
-            let idx = currentSentenceIndex
             stepTask = Task {
                 do {
                     let wavURL = try await PhononTTSEngine.shared.synthesizeWAV(text: text, voice: voice)
@@ -276,6 +325,17 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
             }
         } else {
             speakSystem(text)
+        }
+    }
+
+    private func prefetchNextGemini(after idx: Int) {
+        prefetchTask?.cancel()
+        let nextIdx = idx + 1
+        guard nextIdx < sentences.count else { return }
+        let nextText = normalizeForSpeech(sentences[nextIdx])
+        guard !nextText.isEmpty else { return }
+        prefetchTask = Task {
+            _ = try? await fetchGeminiWAV(text: nextText)
         }
     }
 
@@ -383,6 +443,139 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         }
         try data.write(to: fileURL)
         return fileURL
+    }
+
+    // MARK: - Gemini AI TTS (Multi-speaker Narration & Dialogue)
+
+    private func fetchGeminiWAV(text: String) async throws -> URL? {
+        guard text.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) else {
+            return nil
+        }
+        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("gemini_tts", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+
+        let hashInput = "\(geminiNarratorVoice)|\(geminiDialogueVoice)\n\(text)"
+        let digest = SHA256.hash(data: Data(hashInput.utf8)).map { String(format: "%02x", $0) }.joined()
+        let fileURL = cacheDir.appendingPathComponent("\(digest).wav")
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            return fileURL
+        }
+
+        let (prompt, hasDialogue) = Self.formatGeminiScript(text)
+        let speechConfig: [String: Any]
+        if hasDialogue {
+            speechConfig = [
+                "multiSpeakerVoiceConfig": [
+                    "speakerVoiceConfigs": [
+                        ["speaker": "Narrator", "voiceConfig": ["prebuiltVoiceConfig": ["voiceName": geminiNarratorVoice]]],
+                        ["speaker": "Character", "voiceConfig": ["prebuiltVoiceConfig": ["voiceName": geminiDialogueVoice]]]
+                    ]
+                ]
+            ]
+        } else {
+            speechConfig = [
+                "voiceConfig": [
+                    "prebuiltVoiceConfig": ["voiceName": geminiNarratorVoice]
+                ]
+            ]
+        }
+
+        let body: [String: Any] = [
+            "contents": [["role": "user", "parts": [["text": prompt]]]],
+            "generationConfig": [
+                "responseModalities": ["AUDIO"],
+                "speechConfig": speechConfig
+            ]
+        ]
+
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent") else {
+            throw URLError(.badURL)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 45
+        req.setValue(geminiKey, forHTTPHeaderField: "x-goog-api-key")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw HttpError(statusCode: status, message: status == 429 ? "무료 한도 초과(429)" : "Gemini 오류(\(status))")
+        }
+
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cands = json["candidates"] as? [[String: Any]],
+              let content = cands.first?["content"] as? [String: Any],
+              let parts = content["parts"] as? [[String: Any]],
+              let inline = parts.first(where: { $0["inlineData"] != nil })?["inlineData"] as? [String: Any],
+              let b64 = inline["data"] as? String,
+              let rawAudio = Data(base64Encoded: b64), !rawAudio.isEmpty else {
+            throw HttpError(statusCode: status, message: "Gemini 오디오 응답 파싱 실패")
+        }
+
+        let wavData = Self.wrapPCMAsWAVIfNeeded(rawAudio, sampleRate: 24000)
+        try wavData.write(to: fileURL, options: .atomic)
+        return fileURL
+    }
+
+    private static func formatGeminiScript(_ text: String) -> (String, Bool) {
+        let pattern = #"[“"「『]([^”"」』]+)[”"」』]"#
+        guard let rx = try? NSRegularExpression(pattern: pattern) else {
+            return ("한국어 소설을 자연스럽고 차분한 내레이션 톤으로 읽어주세요:\n\(text)", false)
+        }
+        let ns = text as NSString
+        let matches = rx.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else {
+            return ("한국어 소설을 자연스럽고 차분한 내레이션 톤으로 읽어주세요:\n\(text)", false)
+        }
+
+        var lines: [String] = []
+        var cursor = 0
+        for m in matches {
+            if m.range.location > cursor {
+                let nar = ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !nar.isEmpty { lines.append("Narrator: \(nar)") }
+            }
+            let dlg = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !dlg.isEmpty { lines.append("Character: \(dlg)") }
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length {
+            let tail = ns.substring(from: cursor).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { lines.append("Narrator: \(tail)") }
+        }
+        let script = lines.joined(separator: "\n")
+        return ("다음 한국어 소설의 지문(Narrator)은 차분하게, 대사(Character)는 장면에 맞는 감정과 억양으로 자연스럽게 연기해 읽어주세요:\n\(script)", true)
+    }
+
+    private static func wrapPCMAsWAVIfNeeded(_ data: Data, sampleRate: UInt32) -> Data {
+        if data.count >= 4 && data.prefix(4) == Data("RIFF".utf8) {
+            return data
+        }
+        var out = Data(capacity: 44 + data.count)
+        let dataSize = UInt32(data.count)
+        let chunkSize = 36 + dataSize
+        let byteRate = sampleRate * 2 // 16-bit mono
+        func appendLE<T: FixedWidthInteger>(_ v: T) {
+            var le = v.littleEndian
+            out.append(Data(bytes: &le, count: MemoryLayout<T>.size))
+        }
+        out.append(Data("RIFF".utf8))
+        appendLE(chunkSize)
+        out.append(Data("WAVEfmt ".utf8))
+        appendLE(UInt32(16))
+        appendLE(UInt16(1)) // PCM
+        appendLE(UInt16(1)) // mono
+        appendLE(sampleRate)
+        appendLE(byteRate)
+        appendLE(UInt16(2)) // block align
+        appendLE(UInt16(16)) // bits per sample
+        out.append(Data("data".utf8))
+        appendLE(dataSize)
+        out.append(data)
+        return out
     }
 
     // MARK: - Text Normalization & Sentence Splitting
