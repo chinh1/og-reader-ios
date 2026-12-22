@@ -263,7 +263,7 @@ final class NextVolumeService {
                 books = try await web.mediaDetail(dbType: dbType, series: seriesName, libraryId: libId)
             }
             if books.isEmpty && !seriesName.isEmpty {
-                let res = try await web.mediaList(dbType: dbType, libraryId: libraryId, search: seriesName, page: 1)
+                let res = try await web.mediaList(dbType: dbType, libraryId: (libraryId?.isEmpty == false ? libraryId! : "home"), search: seriesName, page: 1)
                 if let match = res.series.first(where: { $0.seriesName.caseInsensitiveCompare(seriesName) == .orderedSame }) ?? res.series.first {
                     books = try await web.mediaDetail(dbType: dbType, series: match.seriesName, libraryId: "\(match.libraryId)")
                 }
