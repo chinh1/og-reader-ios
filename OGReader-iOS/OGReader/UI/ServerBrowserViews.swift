@@ -386,11 +386,26 @@ struct OpdsBrowseView: View {
                                 Image(systemName: selectedEntryIds.contains(entry.id) ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(selectedEntryIds.contains(entry.id) ? Color.accentColor : Color.secondary)
                             }
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(entry.title).font(.headline)
-                                if let a = entry.author { Text(a).font(.caption).foregroundStyle(.secondary) }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.title)
+                                    .font(.headline)
+                                    .lineLimit(2)
+                                if let detail = opdsSubtitle(for: entry) {
+                                    Text(detail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
                             }
                             Spacer()
+                            if let fmt = opdsFormatLabel(for: entry) {
+                                Text(fmt)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.secondary.opacity(0.12), in: Capsule())
+                            }
                             if !selecting && entry.readable != nil {
                                 Image(systemName: "arrow.down.circle").foregroundStyle(Color.accentColor)
                             }
@@ -530,7 +545,74 @@ struct OpdsBrowseView: View {
                 }
             }
             Button("취소", role: .cancel) {}
+        } message: {
+            if let e = selectedBook, let detail = opdsSubtitle(for: e) {
+                Text(detail)
+            }
         }
+    }
+
+    private func opdsSubtitle(for entry: OpdsEntry) -> String? {
+        var parts: [String] = []
+        let titleNorm = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let author = entry.author?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !author.isEmpty, author != titleNorm {
+            parts.append(author)
+        }
+        if let rawSummary = entry.summary {
+            let cleaned = cleanOpdsText(rawSummary)
+            if !cleaned.isEmpty && cleaned != titleNorm && !parts.contains(cleaned) {
+                parts.append(cleaned)
+            }
+        }
+        if parts.isEmpty, let href = entry.readable?.href {
+            if let hint = meaningfulFilenameHint(from: href, title: titleNorm) {
+                parts.append(hint)
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func opdsFormatLabel(for entry: OpdsEntry) -> String? {
+        guard let acq = entry.readable else { return nil }
+        let t = acq.type.lowercased()
+        if t.contains("epub") { return "EPUB" }
+        if t.contains("cbz") || t.contains("comicbook+zip") { return "CBZ" }
+        if t.contains("cbr") || t.contains("comicbook-rar") { return "CBR" }
+        if t.contains("pdf") { return "PDF" }
+        if t.contains("zip") { return "ZIP" }
+        if t.contains("text/plain") { return "TXT" }
+        let path = acq.href.split(separator: "?").first.map(String.init) ?? ""
+        let ext = (path as NSString).pathExtension.uppercased()
+        return ["EPUB", "CBZ", "CBR", "PDF", "ZIP", "RAR", "TXT"].contains(ext) ? ext : nil
+    }
+
+    private func cleanOpdsText(_ raw: String) -> String {
+        var s = raw.replacingOccurrences(of: "<br\\s*/?>", with: " ", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "&amp;", with: "&")
+        s = s.replacingOccurrences(of: "&lt;", with: "<")
+        s = s.replacingOccurrences(of: "&gt;", with: ">")
+        s = s.replacingOccurrences(of: "&quot;", with: "\"")
+        s = s.replacingOccurrences(of: "&#39;", with: "'")
+        s = s.replacingOccurrences(of: "&nbsp;", with: " ")
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func meaningfulFilenameHint(from href: String, title: String) -> String? {
+        guard let u = URL(string: href) else { return nil }
+        let comps = u.pathComponents.filter { $0 != "/" && !$0.isEmpty }
+        guard let last = comps.last else { return nil }
+        let decoded = (last.removingPercentEncoding ?? last).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !decoded.isEmpty else { return nil }
+        let stem = (decoded as NSString).deletingPathExtension
+        let lower = stem.lowercased()
+        let genericNames: Set<String> = ["download", "stream", "file", "book", "open", "get", "read", "content"]
+        if genericNames.contains(lower) || stem.allSatisfy({ $0.isNumber }) || stem == title {
+            return nil
+        }
+        return decoded
     }
 
     private func enqueueAll(_ list: [OpdsEntry]) {
