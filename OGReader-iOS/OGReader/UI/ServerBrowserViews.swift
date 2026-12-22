@@ -537,11 +537,12 @@ struct OpdsBrowseView: View {
         .task { await load(targetUrl: url, append: false) }
         .confirmationDialog(selectedBook?.title ?? "", isPresented: Binding(get: { selectedBook != nil }, set: { if !$0 { selectedBook = nil } })) {
             if let e = selectedBook, let acq = e.readable {
+                let ori = BookOrigin(type: "opds", serverId: server.id, url: url, title: title)
                 Button("바로 읽기 (임시)") {
-                    DownloadManager.shared.enqueueBook(url: acq.href, title: e.title, author: e.author, opdsId: e.id, coverUrl: e.thumb, server: server, pinned: false, openWhenDone: true)
+                    DownloadManager.shared.enqueueBook(url: acq.href, title: e.title, author: e.author, opdsId: e.id, coverUrl: e.thumb, server: server, pinned: false, openWhenDone: true, origin: ori)
                 }
                 Button("서재에 담기") {
-                    DownloadManager.shared.enqueueBook(url: acq.href, title: e.title, author: e.author, opdsId: e.id, coverUrl: e.thumb, server: server, pinned: true)
+                    DownloadManager.shared.enqueueBook(url: acq.href, title: e.title, author: e.author, opdsId: e.id, coverUrl: e.thumb, server: server, pinned: true, origin: ori)
                 }
             }
             Button("취소", role: .cancel) {}
@@ -620,7 +621,8 @@ struct OpdsBrowseView: View {
             if let acq = e.readable {
                 DownloadManager.shared.enqueueBook(
                     url: acq.href, title: e.title, author: e.author,
-                    opdsId: e.id, coverUrl: e.thumb, server: server, pinned: true
+                    opdsId: e.id, coverUrl: e.thumb, server: server, pinned: true,
+                    origin: BookOrigin(type: "opds", serverId: server.id, url: url, title: title)
                 )
             }
         }
@@ -798,7 +800,8 @@ struct MetaSeriesDetailView: View {
                                     url: url, title: b.name, author: b.author,
                                     fileNameHint: b.fileName, opdsId: "meta:\(server.id):\(b.id)",
                                     coverUrl: source.coverURL(for: b.coverUrl),
-                                    server: server, pinned: false, openWhenDone: true
+                                    server: server, pinned: false, openWhenDone: true,
+                                    origin: BookOrigin(type: "meta", serverId: server.id, title: series.seriesName, libraryId: "\(series.libraryId)", seriesId: series.seriesId)
                                 )
                             }
                         }
@@ -809,7 +812,8 @@ struct MetaSeriesDetailView: View {
                                     url: url, title: b.name, author: b.author,
                                     fileNameHint: b.fileName, opdsId: "meta:\(server.id):\(b.id)",
                                     coverUrl: source.coverURL(for: b.coverUrl),
-                                    server: server, pinned: true
+                                    server: server, pinned: true,
+                                    origin: BookOrigin(type: "meta", serverId: server.id, title: series.seriesName, libraryId: "\(series.libraryId)", seriesId: series.seriesId)
                                 )
                             }
                         }
@@ -828,7 +832,8 @@ struct MetaSeriesDetailView: View {
                                 url: url, title: b.name, author: b.author,
                                 fileNameHint: b.fileName, opdsId: "meta:\(server.id):\(b.id)",
                                 coverUrl: source.coverURL(for: b.coverUrl),
-                                server: server, pinned: true
+                                server: server, pinned: true,
+                                origin: BookOrigin(type: "meta", serverId: server.id, title: series.seriesName, libraryId: "\(series.libraryId)", seriesId: series.seriesId)
                             )
                         }
                     }
@@ -919,13 +924,15 @@ struct RemoteBrowseView: View {
 
     private func enqueue(_ f: RemoteFile, pinned: Bool, open: Bool) {
         let u = RemoteFactory.remoteURL(serverId: server.id, path: f.path)
+        let folder = (f.path as NSString).deletingLastPathComponent
         DownloadManager.shared.enqueueBook(
             url: u,
             title: (f.name as NSString).deletingPathExtension,
             fileNameHint: f.name,
             server: server,
             pinned: pinned,
-            openWhenDone: open
+            openWhenDone: open,
+            origin: BookOrigin(type: "remote", serverId: server.id, url: u, title: (folder as NSString).lastPathComponent, folderPath: folder)
         )
     }
 
@@ -1256,7 +1263,7 @@ struct Cloud115BrowseView: View {
         downloadingIds.insert(item.id)
         defer { downloadingIds.remove(item.id) }
         do {
-            statusBanner = try await Cloud115Client.shared.downloadAndImport(item: item, cookie: server.password)
+            statusBanner = try await Cloud115Client.shared.downloadAndImport(item: item, cookie: server.password, serverId: server.id, cid: cid, folderName: title)
         } catch {
             statusBanner = "실패: \(error.localizedDescription)"
         }
@@ -1269,7 +1276,7 @@ struct Cloud115BrowseView: View {
         for item in targets {
             downloadingIds.insert(item.id)
             do {
-                _ = try await Cloud115Client.shared.downloadAndImport(item: item, cookie: server.password)
+                _ = try await Cloud115Client.shared.downloadAndImport(item: item, cookie: server.password, serverId: server.id, cid: cid, folderName: title)
                 ok += 1
             } catch {
                 fail += 1

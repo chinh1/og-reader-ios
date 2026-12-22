@@ -263,7 +263,66 @@ final class Cloud115Client {
         return (url, extra)
     }
 
-    func downloadAndImport(item: Cloud115Item, cookie: String) async throws -> String {
+    func downloadAndImport(
+        item: Cloud115Item,
+        cookie: String,
+        serverId: String? = nil,
+        cid: String? = nil,
+        folderName: String? = nil,
+        pinned: Bool = true
+    ) async throws -> String {
+        let tmp = try await downloadToTemp(item: item, cookie: cookie)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let ext = tmp.pathExtension.lowercased()
+        if ["ttf", "otf", "woff", "woff2"].contains(ext) {
+            let opt = try FontManager.shared.importFont(from: tmp)
+            return "글꼴 추가됨: \(opt.label)"
+        }
+        if RemoteFileHelper.audioExts.contains(ext) {
+            let title = (item.name as NSString).deletingPathExtension
+            let entity = OwnAudioImporter.importFolder(urls: [tmp], title: title)
+            return "오디오북 추가됨: \(entity.title)"
+        }
+        let origin: BookOrigin? = serverId.map {
+            BookOrigin(type: "cloud115", serverId: $0, url: item.pickcode, title: folderName, folderPath: cid)
+        }
+        let oid = serverId.map { "cloud115:\($0):\(item.id)" }
+        let book = try BookStore.shared.importBook(
+            from: tmp,
+            fileNameHint: item.name,
+            titleHint: (item.name as NSString).deletingPathExtension,
+            sourceUrl: "cloud115://\(item.pickcode)",
+            opdsId: oid,
+            pinned: pinned,
+            origin: origin
+        )
+        return "서재에 추가됨: \(book.title)"
+    }
+
+    func downloadAndImportBook(
+        item: Cloud115Item,
+        cookie: String,
+        serverId: String,
+        cid: String,
+        folderName: String? = nil,
+        pinned: Bool = false
+    ) async throws -> BookEntity {
+        let tmp = try await downloadToTemp(item: item, cookie: cookie)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let origin = BookOrigin(type: "cloud115", serverId: serverId, url: item.pickcode, title: folderName, folderPath: cid)
+        return try BookStore.shared.importBook(
+            from: tmp,
+            fileNameHint: item.name,
+            titleHint: (item.name as NSString).deletingPathExtension,
+            sourceUrl: "cloud115://\(item.pickcode)",
+            opdsId: "cloud115:\(serverId):\(item.id)",
+            pinned: pinned,
+            origin: origin
+        )
+    }
+
+    private func downloadToTemp(item: Cloud115Item, cookie: String) async throws -> URL {
         let dl = try await fetchDownloadURL(pickcode: item.pickcode, cookie: cookie)
         let fileURL = dl.url
         let baseCookie = cookie.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -306,20 +365,7 @@ final class Cloud115Client {
         let targetTmp = FileManager.default.temporaryDirectory.appendingPathComponent(item.name)
         try? FileManager.default.removeItem(at: targetTmp)
         try FileManager.default.moveItem(at: tmpLocal, to: targetTmp)
-        defer { try? FileManager.default.removeItem(at: targetTmp) }
-
-        let ext = targetTmp.pathExtension.lowercased()
-        if ["ttf", "otf", "woff", "woff2"].contains(ext) {
-            let opt = try FontManager.shared.importFont(from: targetTmp)
-            return "글꼴 추가됨: \(opt.label)"
-        }
-        if RemoteFileHelper.audioExts.contains(ext) {
-            let title = (item.name as NSString).deletingPathExtension
-            let entity = OwnAudioImporter.importFolder(urls: [targetTmp], title: title)
-            return "오디오북 추가됨: \(entity.title)"
-        }
-        let book = try BookStore.shared.importBook(from: targetTmp, pinned: true)
-        return "서재에 추가됨: \(book.title)"
+        return targetTmp
     }
 
     // MARK: - Favorite Folders

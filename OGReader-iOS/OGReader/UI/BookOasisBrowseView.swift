@@ -99,7 +99,13 @@ enum BookOasisSyncHelper {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let fmt = book.fileFormat.lowercased() == "pdf" ? BookFormat.pdf : BookFormat.cbz
         let originJson: String? = {
-            let ori = BookOrigin(type: "bookoasis", serverId: server.id, title: book.seriesName ?? server.name)
+            let ori = BookOrigin(
+                type: "bookoasis",
+                serverId: server.id,
+                title: book.seriesName ?? server.name,
+                libraryId: book.libraryId.map(String.init),
+                folderPath: dbType
+            )
             guard let d = try? JSONEncoder().encode(ori) else { return nil }
             return String(data: d, encoding: .utf8)
         }()
@@ -170,7 +176,13 @@ enum BookOasisSyncHelper {
                     sourceUrl: web.absolute("/api/media/books/\(book.id)/download?type=\(dbType)"),
                     opdsId: oid,
                     pinned: pinLocally,
-                    origin: BookOrigin(type: "bookoasis", serverId: server.id, title: book.seriesName ?? server.name),
+                    origin: BookOrigin(
+                        type: "bookoasis",
+                        serverId: server.id,
+                        title: book.seriesName ?? server.name,
+                        libraryId: book.libraryId.map(String.init),
+                        folderPath: dbType
+                    ),
                     coverData: coverData,
                     existingId: nil
                 )
@@ -513,7 +525,19 @@ struct BookOasisBrowseView: View {
 
     @ViewBuilder
     private func streamDestination(for target: BookOasisStreamTarget) -> some View {
-        let view = ComicPdfReaderView(streamTarget: target)
+        let view = ComicPdfReaderView(
+            streamTarget: target,
+            onOpenNextBook: { nextBook in
+                streamingTarget = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    DownloadManager.shared.signalOpenBook(nextBook.id)
+                }
+            },
+            onOpenNextStream: { nextStream in
+                streamingTarget = nextStream
+            }
+        )
+        .id(target.id)
         if #available(iOS 18.0, *) {
             view.navigationTransition(.zoom(sourceID: "bo_\(target.book.id)", in: boNamespace))
         } else {
@@ -727,7 +751,19 @@ struct BookOasisSeriesDetailView: View {
 
     @ViewBuilder
     private func streamDestination(for target: BookOasisStreamTarget) -> some View {
-        let view = ComicPdfReaderView(streamTarget: target)
+        let view = ComicPdfReaderView(
+            streamTarget: target,
+            onOpenNextBook: { nextBook in
+                streamingTarget = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    DownloadManager.shared.signalOpenBook(nextBook.id)
+                }
+            },
+            onOpenNextStream: { nextStream in
+                streamingTarget = nextStream
+            }
+        )
+        .id(target.id)
         if #available(iOS 18.0, *) {
             view.navigationTransition(.zoom(sourceID: "bo_\(target.book.id)", in: detailNamespace))
         } else {

@@ -73,6 +73,9 @@ struct EpubReaderView: View {
     @State private var timeTimer: Timer?
     @State private var lastEdgeTime = Date.distantPast
     @State private var preloadGen = 0
+    @State private var nextVolumeCandidate: NextVolumeCandidate?
+    @State private var isLoadingNextVolume = false
+    @State private var didPrefetchNext = false
 
     @StateObject private var bridge = ReaderWebBridgeController()
 
@@ -195,6 +198,47 @@ struct EpubReaderView: View {
                     }
                     .padding(.leading, 16)
                     .padding(.bottom, ReadAloudEngine.shared.isActive ? 78 : 26)
+                }
+                .transition(.opacity)
+            }
+
+            // Next Volume Floating Pill
+            if let cand = nextVolumeCandidate,
+               let pkg,
+               spineIndex >= max(0, pkg.spine.count - 1),
+               !showAaPanel,
+               (showBars || chapterFraction >= 0.85) {
+                VStack {
+                    Spacer()
+                    Button {
+                        openNextVolume(cand)
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isLoadingNextVolume {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: cand.isLocal ? "forward.end.fill" : "arrow.down.circle.fill")
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("다음 권")
+                                    .font(.caption.weight(.bold))
+                                Text(cand.title)
+                                    .font(.caption2)
+                                    .lineLimit(1)
+                                    .opacity(0.8)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(resolvedTheme.fgColor)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(resolvedTheme.bgColor.opacity(0.96), in: Capsule())
+                        .overlay(Capsule().stroke(resolvedTheme.ruleColor, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    }
+                    .disabled(isLoadingNextVolume)
+                    .padding(.bottom, showBars ? 92 : (ReadAloudEngine.shared.isActive ? 78 : 28))
                 }
                 .transition(.opacity)
             }
@@ -634,6 +678,34 @@ struct EpubReaderView: View {
     private var menuSheet: some View {
         NavigationStack {
             List {
+                if let cand = nextVolumeCandidate {
+                    Section("다음 권") {
+                        Button {
+                            activeSheet = nil
+                            openNextVolume(cand)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: cand.isLocal ? "forward.end.fill" : "arrow.down.circle.fill")
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(cand.title)
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                    Text(cand.isLocal ? "서재에서 바로 열기" : "\(cand.sourceBadge)에서 받아서 열기")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if isLoadingNextVolume {
+                                    ProgressView().controlSize(.small)
+                                }
+                            }
+                        }
+                        .disabled(isLoadingNextVolume)
+                    }
+                }
+
                 if AiPrefs.shared.hasKey {
                     Section("AI 읽기 도우미") {
                         Button {
@@ -999,6 +1071,12 @@ struct EpubReaderView: View {
         AppSettings.shared.lastOpenBookId = bookId
         let b = AppDatabase.shared.getBook(bookId)
         book = b
+        if let b {
+            Task {
+                let cand = await NextVolumeService.shared.findNext(for: b)
+                await MainActor.run { self.nextVolumeCandidate = cand }
+            }
+        }
         pkg = BookStore.shared.loadEpubPackage(bookId: bookId)
         let targetSpine = initialSpineIndex ?? b?.spineIndex ?? 0
         spineIndex = min(max(0, targetSpine), max(0, (pkg?.spine.count ?? 1) - 1))
@@ -1051,6 +1129,50 @@ struct EpubReaderView: View {
                    abs(st.progress - (b?.progress ?? 0)) > 0.02 {
                     jumpToOverallFraction(st.progress)
                     showToast("북오아시스 위치(\(Int(st.progress * 100))%)로 이동했습니다")
+                }
+            }
+        }
+    }
+
+    private func openNextVolume(_ cand: NextVolumeCandidate) {
+        guard !isLoadingNextVolume else { return }
+        isLoadingNextVolume = true
+        Task {
+            do {
+                let target = try await NextVolumeService.shared.prepare(cand)
+                await MainActor.run {
+                    isLoadingNextVolume = false
+                    switch target {
+                    case .local(let nextBook):
+                        if let onOpenNextVolume {
+                            onOpenNextVolume(nextBook)
+                        } else {
+                            if let onClose { onClose() } else { dismiss() }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                DownloadManager.shared.signalOpenBook(nextBook.id)
+                            }
+                        }
+                    case .bookOasisStream(let nextStream):
+                        let oid = BookOasisSyncHelper.opdsId(serverId: nextStream.server.id, dbType: nextStream.dbType, bookId: nextStream.book.id)
+                        if let nextBook = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) {
+                            if let onOpenNextVolume {
+                                onOpenNextVolume(nextBook)
+                            } else {
+                                if let onClose { onClose() } else { dismiss() }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                    DownloadManager.shared.signalOpenBook(nextBook.id)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    isLoadingNextVolume = false
+                    toastMsg = "다음 권 열기 실패: \(error.localizedDescription)"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        toastMsg = nil
+                    }
                 }
             }
         }
@@ -1429,6 +1551,10 @@ struct EpubReaderView: View {
         let isLast = atEnd && idx + 1 == pkg.spine.count
         Self.saveQueue.async {
             AppDatabase.shared.savePosition(bookId: id, spineIndex: idx, fraction: frac, progress: overall)
+            if overall >= 0.85 && !self.didPrefetchNext {
+                self.didPrefetchNext = true
+                NextVolumeService.shared.prefetchIfNeeded(self.nextVolumeCandidate)
+            }
             if isLast {
                 AppDatabase.shared.setFinished(bookId: id, finishedAt: Int64(Date().timeIntervalSince1970 * 1000))
             }

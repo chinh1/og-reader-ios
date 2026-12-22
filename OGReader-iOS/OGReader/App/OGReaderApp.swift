@@ -129,7 +129,7 @@ struct OGReaderApp: App {
                     title: book.title,
                     titleAlias: nil,
                     seriesName: book.author,
-                    libraryId: nil,
+                    libraryId: book.parsedOrigin?.libraryId.flatMap(Int.init),
                     fileFormat: fmt,
                     totalPages: tot,
                     pagesRead: book.spineIndex,
@@ -138,16 +138,49 @@ struct OGReaderApp: App {
                     coverImage: nil,
                     lastReadAt: nil
                 )
-                ComicPdfReaderView(streamTarget: BookOasisStreamTarget(server: srv, dbType: bo.dbType, book: boBook))
+                ComicPdfReaderView(
+                    streamTarget: BookOasisStreamTarget(server: srv, dbType: bo.dbType, book: boBook),
+                    onOpenNextBook: { next in
+                        pendingHighlight = nil
+                        openingBook = next
+                    },
+                    onOpenNextStream: { nextStream in
+                        let oid = BookOasisSyncHelper.opdsId(serverId: nextStream.server.id, dbType: nextStream.dbType, bookId: nextStream.book.id)
+                        if let nextBook = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) {
+                            pendingHighlight = nil
+                            openingBook = nextBook
+                        }
+                    }
+                )
+                .id(book.id)
             } else if book.isComic || book.isPdf {
-                ComicPdfReaderView(bookId: book.id)
+                ComicPdfReaderView(
+                    bookId: book.id,
+                    onOpenNextBook: { next in
+                        pendingHighlight = nil
+                        openingBook = next
+                    },
+                    onOpenNextStream: { nextStream in
+                        let oid = BookOasisSyncHelper.opdsId(serverId: nextStream.server.id, dbType: nextStream.dbType, bookId: nextStream.book.id)
+                        if let nextBook = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) {
+                            pendingHighlight = nil
+                            openingBook = nextBook
+                        }
+                    }
+                )
+                .id(book.id)
             } else {
                 let jump = (pendingHighlight?.bookId == book.id) ? pendingHighlight : nil
                 EpubReaderView(
                     bookId: book.id,
                     initialSpineIndex: jump?.spineIndex,
-                    initialHighlightId: jump?.highlightId
+                    initialHighlightId: jump?.highlightId,
+                    onOpenNextVolume: { next in
+                        pendingHighlight = nil
+                        openingBook = next
+                    }
                 )
+                .id(book.id)
             }
         }
         if #available(iOS 18.0, *) {

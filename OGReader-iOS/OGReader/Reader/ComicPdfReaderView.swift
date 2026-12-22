@@ -5,6 +5,8 @@ import UIKit
 struct ComicPdfReaderView: View {
     let bookId: String
     var streamTarget: BookOasisStreamTarget? = nil
+    var onOpenNextBook: ((BookEntity) -> Void)? = nil
+    var onOpenNextStream: ((BookOasisStreamTarget) -> Void)? = nil
     var onClose: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
 
@@ -26,21 +28,38 @@ struct ComicPdfReaderView: View {
     @State private var lastActive = Date()
     @State private var timer: Timer?
     @State private var resolvedBookId: String?
+    @State private var nextVolumeCandidate: NextVolumeCandidate?
+    @State private var isLoadingNextVolume = false
+    @State private var didPrefetchNext = false
 
     private var effectiveBookId: String {
         resolvedBookId ?? bookId
     }
 
-    init(bookId: String, onClose: (() -> Void)? = nil) {
+    init(
+        bookId: String,
+        onOpenNextBook: ((BookEntity) -> Void)? = nil,
+        onOpenNextStream: ((BookOasisStreamTarget) -> Void)? = nil,
+        onClose: (() -> Void)? = nil
+    ) {
         self.bookId = bookId
         self.streamTarget = nil
+        self.onOpenNextBook = onOpenNextBook
+        self.onOpenNextStream = onOpenNextStream
         self.onClose = onClose
         _prefs = State(initialValue: BookReaderPrefs(bookId: bookId))
     }
 
-    init(streamTarget: BookOasisStreamTarget, onClose: (() -> Void)? = nil) {
+    init(
+        streamTarget: BookOasisStreamTarget,
+        onOpenNextBook: ((BookEntity) -> Void)? = nil,
+        onOpenNextStream: ((BookOasisStreamTarget) -> Void)? = nil,
+        onClose: (() -> Void)? = nil
+    ) {
         self.bookId = streamTarget.id
         self.streamTarget = streamTarget
+        self.onOpenNextBook = onOpenNextBook
+        self.onOpenNextStream = onOpenNextStream
         self.onClose = onClose
         _prefs = State(initialValue: BookReaderPrefs(bookId: streamTarget.id))
     }
@@ -142,6 +161,42 @@ struct ComicPdfReaderView: View {
                 })
             }
 
+            if let cand = nextVolumeCandidate, !showAa, (showBars || currentPage >= max(0, totalPages - 1)) {
+                VStack {
+                    Spacer()
+                    Button {
+                        openNextVolume(cand)
+                    } label: {
+                        HStack(spacing: 8) {
+                            if isLoadingNextVolume {
+                                ProgressView().tint(.white).controlSize(.small)
+                            } else {
+                                Image(systemName: cand.isLocal ? "forward.end.fill" : (cand.isStream ? "play.circle.fill" : "arrow.down.circle.fill"))
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("다음 권")
+                                    .font(.caption.weight(.bold))
+                                Text(cand.title)
+                                    .font(.caption2)
+                                    .lineLimit(1)
+                                    .opacity(0.85)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.84), in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+                    }
+                    .disabled(isLoadingNextVolume)
+                    .padding(.bottom, showBars ? 104 : 28)
+                }
+                .transition(.opacity)
+            }
+
             if let toastMsg {
                 VStack {
                     Spacer()
@@ -160,6 +215,10 @@ struct ComicPdfReaderView: View {
         .onChange(of: currentPage) { _, newVal in
             lastActive = Date()
             savePosition(page: newVal)
+            if !didPrefetchNext && totalPages > 1 && Float(newVal + 1) / Float(totalPages) >= 0.85 {
+                didPrefetchNext = true
+                NextVolumeService.shared.prefetchIfNeeded(nextVolumeCandidate)
+            }
         }
         .sheet(isPresented: $showBookmarks) {
             NavigationStack {
@@ -448,6 +507,8 @@ struct ComicPdfReaderView: View {
                         currentPage = min(max(0, st.pageIdx), max(0, totalPages - 1))
                     }
                 }
+                let nextCand = await NextVolumeService.shared.findNext(for: target)
+                await MainActor.run { self.nextVolumeCandidate = nextCand }
             }
             return
         }
@@ -471,6 +532,12 @@ struct ComicPdfReaderView: View {
         }
         currentPage = min(max(0, b?.spineIndex ?? 0), max(0, totalPages - 1))
         startReadingTimer(for: bookId)
+        if let b {
+            Task {
+                let nextCand = await NextVolumeService.shared.findNext(for: b)
+                await MainActor.run { self.nextVolumeCandidate = nextCand }
+            }
+        }
         if let bo = BookOasisSyncHelper.parse(b?.opdsId),
            let srv = ServerSettings.shared.get(bo.serverId) {
             Task {
@@ -480,6 +547,54 @@ struct ComicPdfReaderView: View {
                     await MainActor.run {
                         currentPage = min(max(0, st.pageIdx), max(0, totalPages - 1))
                         toastMsg = "북오아시스 위치(\(currentPage + 1)쪽)로 이동했습니다"
+                    }
+                }
+            }
+        }
+    }
+
+    private func openNextVolume(_ cand: NextVolumeCandidate) {
+        guard !isLoadingNextVolume else { return }
+        isLoadingNextVolume = true
+        Task {
+            do {
+                let target = try await NextVolumeService.shared.prepare(cand)
+                await MainActor.run {
+                    isLoadingNextVolume = false
+                    switch target {
+                    case .local(let nextBook):
+                        if let onOpenNextBook {
+                            onOpenNextBook(nextBook)
+                        } else {
+                            if let onClose { onClose() } else { dismiss() }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                DownloadManager.shared.signalOpenBook(nextBook.id)
+                            }
+                        }
+                    case .bookOasisStream(let nextStream):
+                        if let onOpenNextStream {
+                            onOpenNextStream(nextStream)
+                        } else if let oid = AppDatabase.shared.findBookBySource(
+                            opdsId: BookOasisSyncHelper.opdsId(serverId: nextStream.server.id, dbType: nextStream.dbType, bookId: nextStream.book.id),
+                            sourceUrl: nil
+                        ) {
+                            if let onOpenNextBook {
+                                onOpenNextBook(oid)
+                            } else {
+                                if let onClose { onClose() } else { dismiss() }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                    DownloadManager.shared.signalOpenBook(oid.id)
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    isLoadingNextVolume = false
+                    toastMsg = "다음 권 열기 실패: \(error.localizedDescription)"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                        toastMsg = nil
                     }
                 }
             }
