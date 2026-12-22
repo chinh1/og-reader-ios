@@ -27,29 +27,29 @@ struct BookOasisCoverImage: View {
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(red: 0.93, green: 0.91, blue: 0.87))
-
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Text(title)
-                    .font(.system(size: 11, weight: .medium, design: .serif))
-                    .foregroundStyle(Color(red: 0.35, green: 0.31, blue: 0.26))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-                    .padding(8)
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color(red: 0.93, green: 0.91, blue: 0.87))
+            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Text(title)
+                        .font(.system(size: 11, weight: .medium, design: .serif))
+                        .foregroundStyle(Color(red: 0.35, green: 0.31, blue: 0.26))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .padding(8)
+                }
             }
-        }
-        .aspectRatio(2.0 / 3.0, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.black.opacity(0.08), lineWidth: 0.5)
-        )
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Color.black.opacity(0.08), lineWidth: 0.5)
+            )
         .task(id: path ?? "") {
             guard let path, !path.isEmpty else { return }
             let key = "\(web.base)|\(path)"
