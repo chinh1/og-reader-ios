@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -713,6 +714,39 @@ private struct BookRowView: View {
     }
 }
 
+private final class LocalBookCoverCache {
+    static let shared = LocalBookCoverCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 240
+    }
+
+    func thumbnail(at url: URL, bookId: String, maxPixel: CGFloat = 360) -> UIImage? {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+        guard size > 0 else { return nil }
+        let key = "\(bookId)|\(size)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel
+        ]
+        if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) {
+            let ui = UIImage(cgImage: cg)
+            cache.setObject(ui, forKey: key)
+            return ui
+        }
+        if let ui = UIImage(contentsOfFile: url.path) {
+            cache.setObject(ui, forKey: key)
+            return ui
+        }
+        return nil
+    }
+}
+
 struct BookCoverView: View {
     let book: BookEntity
     var displayTitle: String? = nil
@@ -733,7 +767,7 @@ struct BookCoverView: View {
 
     var body: some View {
         let coverURL = BookStore.shared.coverURL(for: book.id)
-        if let img = UIImage(contentsOfFile: coverURL.path) {
+        if let img = LocalBookCoverCache.shared.thumbnail(at: coverURL, bookId: book.id) {
             GeometryReader { g in
                 Image(uiImage: img)
                     .resizable()

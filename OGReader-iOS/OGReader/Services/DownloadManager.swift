@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 
 @Observable
@@ -15,10 +16,40 @@ final class DownloadManager {
         var completedBookId: String?
     }
 
+    private struct QueuedRequest {
+        let jobId: String
+        let url: String
+        let title: String
+        let author: String?
+        let fileNameHint: String?
+        let opdsId: String?
+        let coverUrl: String?
+        let server: Server?
+        let pinned: Bool
+        let openWhenDone: Bool
+        let origin: BookOrigin?
+    }
+
     private(set) var jobs: [Job] = []
     private(set) var activeBookIdToOpen: String?
 
-    private init() {}
+    private let maxConcurrent = 3
+    private let queueLock = NSLock()
+    private var activeCount = 0
+    private var pendingQueue: [QueuedRequest] = []
+    private let monitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(label: "og.download.netmon")
+    private var isCellular = false
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let cellular = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
+            DispatchQueue.main.async {
+                self?.isCellular = cellular
+            }
+        }
+        monitor.start(queue: monitorQueue)
+    }
 
     func clearOpenSignal() {
         activeBookIdToOpen = nil
@@ -41,23 +72,71 @@ final class DownloadManager {
         openWhenDone: Bool = false,
         origin: BookOrigin? = nil
     ) -> String {
-        let job = Job(title: title, url: url)
+        var job = Job(title: title, url: url)
         let jobId = job.id
-        jobs.insert(job, at: 0)
 
+        if AppSettings.shared.wifiOnlyDownloads && isCellular {
+            job.status = "대기 중 (와이파이 전용)"
+            job.error = "와이파이에서만 받기 설정이 켜져 있습니다."
+            jobs.insert(job, at: 0)
+            return jobId
+        }
+
+        jobs.insert(job, at: 0)
+        queueLock.lock()
+        pendingQueue.append(QueuedRequest(
+            jobId: jobId,
+            url: url,
+            title: title,
+            author: author,
+            fileNameHint: fileNameHint,
+            opdsId: opdsId,
+            coverUrl: coverUrl,
+            server: server,
+            pinned: pinned,
+            openWhenDone: openWhenDone,
+            origin: origin
+        ))
+        queueLock.unlock()
+        pumpQueue()
+        return jobId
+    }
+
+    private func pumpQueue() {
+        var toStart: [QueuedRequest] = []
+        queueLock.lock()
+        while activeCount < maxConcurrent, !pendingQueue.isEmpty {
+            let req = pendingQueue.removeFirst()
+            activeCount += 1
+            toStart.append(req)
+        }
+        queueLock.unlock()
+        for req in toStart {
+            startDownload(req)
+        }
+    }
+
+    private func startDownload(_ req: QueuedRequest) {
+        let jobId = req.jobId
         Task {
+            defer {
+                self.queueLock.lock()
+                self.activeCount = max(0, self.activeCount - 1)
+                self.queueLock.unlock()
+                self.pumpQueue()
+            }
             do {
                 await MainActor.run {
                     self.updateJob(jobId) { $0.status = "받는 중..."; $0.progress = 0.05 }
                 }
                 let tmpFile = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("dl_\(jobId)_" + (fileNameHint ?? URL(string: url)?.lastPathComponent ?? "book.epub"))
+                    .appendingPathComponent("dl_\(jobId)_" + (req.fileNameHint ?? URL(string: req.url)?.lastPathComponent ?? "book.epub"))
 
                 var coverData: Data?
                 var serverFileName: String?
-                let actualServer = server ?? ServerSettings.shared.forUrl(url)
+                let actualServer = req.server ?? ServerSettings.shared.forUrl(req.url)
 
-                if let remoteParsed = RemoteFactory.parseRemoteURL(url), let srv = actualServer {
+                if let remoteParsed = RemoteFactory.parseRemoteURL(req.url), let srv = actualServer {
                     let fs = try RemoteFactory.open(server: srv)
                     try await fs.download(path: remoteParsed.path, to: tmpFile) { done, total in
                         Task { @MainActor in
@@ -69,10 +148,10 @@ final class DownloadManager {
                     await fs.close()
                 } else if let srv = actualServer {
                     let client = OpdsClient(server: srv)
-                    if let cd = coverUrl {
+                    if let cd = req.coverUrl {
                         coverData = try? await client.bytes(url: cd)
                     }
-                    serverFileName = try await client.downloadFile(url: url, to: tmpFile) { done, total in
+                    serverFileName = try await client.downloadFile(url: req.url, to: tmpFile) { done, total in
                         Task { @MainActor in
                             if total > 0 {
                                 self.updateJob(jobId) { $0.progress = Double(done) / Double(total) }
@@ -80,23 +159,26 @@ final class DownloadManager {
                         }
                     }
                 } else {
-                    let (tempURL, _) = try await URLSession.shared.download(from: URL(string: url)!)
+                    guard let downloadURL = URL(string: req.url) else {
+                        throw URLError(.badURL)
+                    }
+                    let (tempURL, _) = try await URLSession.shared.download(from: downloadURL)
                     try FileManager.default.moveItem(at: tempURL, to: tmpFile)
                 }
 
                 await MainActor.run {
                     self.updateJob(jobId) { $0.status = "책 정리 중..."; $0.progress = 0.9 }
                 }
-                let existing = AppDatabase.shared.findBookBySource(opdsId: opdsId, sourceUrl: url)
+                let existing = AppDatabase.shared.findBookBySource(opdsId: req.opdsId, sourceUrl: req.url)
                 let imported = try BookStore.shared.importBook(
                     from: tmpFile,
-                    fileNameHint: fileNameHint ?? serverFileName ?? tmpFile.lastPathComponent,
-                    titleHint: title,
-                    authorHint: author,
-                    sourceUrl: url,
-                    opdsId: opdsId,
-                    pinned: pinned,
-                    origin: origin,
+                    fileNameHint: req.fileNameHint ?? serverFileName ?? tmpFile.lastPathComponent,
+                    titleHint: req.title,
+                    authorHint: req.author,
+                    sourceUrl: req.url,
+                    opdsId: req.opdsId,
+                    pinned: req.pinned,
+                    origin: req.origin,
                     coverData: coverData,
                     existingId: existing?.id
                 )
@@ -108,7 +190,7 @@ final class DownloadManager {
                         $0.status = "완료"
                         $0.completedBookId = imported.id
                     }
-                    if openWhenDone {
+                    if req.openWhenDone {
                         self.activeBookIdToOpen = imported.id
                     }
                 }
@@ -121,7 +203,6 @@ final class DownloadManager {
                 }
             }
         }
-        return jobId
     }
 
     func registerOnly(

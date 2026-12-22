@@ -155,11 +155,13 @@ final class OpdsClient {
 
     func downloadFile(url: String, to destURL: URL, onProgress: @escaping (Int64, Int64) -> Void) async throws -> String? {
         let req = try makeRequest(url: url)
-        let (tempURL, resp) = try await URLSession.shared.download(for: req)
+        let (tempURL, resp) = try await OpdsDownloader.download(req, onProgress: onProgress)
         guard let http = resp as? HTTPURLResponse else {
+            try? FileManager.default.removeItem(at: tempURL)
             throw HttpError(statusCode: 0, message: "서버 응답 오류")
         }
         guard (200..<300).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at: tempURL)
             throw HttpError(statusCode: http.statusCode, message: errorMessage(http.statusCode))
         }
         let total = http.expectedContentLength
@@ -428,6 +430,55 @@ private final class OpenSearchParser: NSObject, XMLParserDelegate {
             if bestTemplate == nil || type.contains("atom") || type.contains("opds") {
                 bestTemplate = tpl
             }
+        }
+    }
+}
+
+private final class OpdsDownloader: NSObject, URLSessionDownloadDelegate {
+    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+    private var onProgress: ((Int64, Int64) -> Void)?
+    private var downloadedTmp: URL?
+    private var lastUpdate = Date.distantPast
+
+    static func download(_ req: URLRequest, onProgress: @escaping (Int64, Int64) -> Void) async throws -> (URL, URLResponse) {
+        let del = OpdsDownloader()
+        del.onProgress = onProgress
+        let session = URLSession(configuration: .default, delegate: del, delegateQueue: nil)
+        return try await withCheckedThrowingContinuation { cont in
+            del.continuation = cont
+            session.downloadTask(with: req).resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        let now = Date()
+        if now.timeIntervalSince(lastUpdate) >= 0.2 {
+            lastUpdate = now
+            onProgress?(totalBytesWritten, totalBytesExpectedToWrite)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        let safeTmp = FileManager.default.temporaryDirectory.appendingPathComponent("opds_dl_\(UUID().uuidString)")
+        do {
+            try FileManager.default.moveItem(at: location, to: safeTmp)
+            downloadedTmp = safeTmp
+        } catch {
+            downloadedTmp = nil
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.finishTasksAndInvalidate()
+        guard let cont = continuation else { return }
+        continuation = nil
+        if let error {
+            if let tmp = downloadedTmp { try? FileManager.default.removeItem(at: tmp) }
+            cont.resume(throwing: error)
+        } else if let tmp = downloadedTmp, let resp = task.response {
+            cont.resume(returning: (tmp, resp))
+        } else {
+            cont.resume(throwing: URLError(.unknown))
         }
     }
 }

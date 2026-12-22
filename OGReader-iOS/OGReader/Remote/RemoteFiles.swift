@@ -467,44 +467,76 @@ final class FtpFileSystem: RemoteFileSystem {
         let resp1 = try await readResponse(conn)
         if resp1.code >= 400 { throw HttpError(statusCode: resp1.code, message: "FTP 받기 실패: \(resp1.text)") }
 
-        let data = try await readAllData(dataConn)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
+        fm.createFile(atPath: destURL.path, contents: nil)
+        let fh = try FileHandle(forWritingTo: destURL)
+        defer { try? fh.close() }
+
+        var written: Int64 = 0
+        var lastReport = Date.distantPast
+        while true {
+            let (chunk, complete): (Data?, Bool) = try await withCheckedThrowingContinuation { cont in
+                dataConn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, err in
+                    if let err { cont.resume(throwing: err); return }
+                    cont.resume(returning: (data, isComplete))
+                }
+            }
+            if let chunk, !chunk.isEmpty {
+                try fh.write(contentsOf: chunk)
+                written += Int64(chunk.count)
+                let now = Date()
+                if now.timeIntervalSince(lastReport) >= 0.25 {
+                    lastReport = now
+                    onProgress(written, -1)
+                }
+            }
+            if complete || chunk == nil || chunk?.isEmpty == true { break }
+        }
         dataConn.cancel()
         _ = try? await readResponse(conn)
-        onProgress(Int64(data.count), Int64(data.count))
-        try data.write(to: destURL)
+        onProgress(written, written)
     }
 
     func readData(path: String, offset: UInt64, maxBytes: Int) async throws -> Data {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: tmp) }
         try await download(path: path, to: tmp) { _, _ in }
-        let full = try Data(contentsOf: tmp)
-        let start = min(Int(offset), full.count)
-        let end = maxBytes > 0 ? min(start + maxBytes, full.count) : full.count
-        return full.subdata(in: start..<end)
+        let fh = try FileHandle(forReadingFrom: tmp)
+        defer { try? fh.close() }
+        try fh.seek(toOffset: offset)
+        if maxBytes > 0 {
+            return try fh.read(upToCount: maxBytes) ?? Data()
+        }
+        return try fh.readToEnd() ?? Data()
     }
 
     func close() async {}
 
     private func openControlConnection() async throws -> NWConnection {
-        let params: NWParameters = .tcp
+        if useTLS && port != 990 {
+            throw HttpError(
+                statusCode: 0,
+                message: "명시적 FTPS(AUTH TLS / STARTTLS)는 현재 지원되지 않습니다. 보안을 위해 평문 전송을 중단했습니다. 포트 990(암시적 FTPS) 또는 SFTP/WebDAV를 사용해 주세요."
+            )
+        }
+        let params: NWParameters = useTLS ? .tls : .tcp
         let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: params)
         try await startConnection(conn)
         _ = try await readResponse(conn) // 220 banner
 
-        if useTLS {
-            try await sendLine(conn, "AUTH TLS")
-            let authResp = try await readResponse(conn)
-            if authResp.code >= 400 {
-                throw HttpError(statusCode: authResp.code, message: "FTPS AUTH TLS 미지원: \(authResp.text)")
-            }
-        }
         try await sendLine(conn, "USER \(username)")
         let uResp = try await readResponse(conn)
         if uResp.code == 331 {
             try await sendLine(conn, "PASS \(password)")
             let pResp = try await readResponse(conn)
             if pResp.code >= 400 { throw HttpError(statusCode: pResp.code, message: "FTP 로그인 실패") }
+        }
+        if useTLS {
+            try await sendLine(conn, "PBSZ 0")
+            _ = try? await readResponse(conn)
+            try await sendLine(conn, "PROT P")
+            _ = try? await readResponse(conn)
         }
         try await sendLine(conn, "OPTS UTF8 ON")
         _ = try? await readResponse(conn)
@@ -527,7 +559,8 @@ final class FtpFileSystem: RemoteFileSystem {
     }
 
     private func openDataConnection(host: String, port: UInt16) async throws -> NWConnection {
-        let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        let params: NWParameters = useTLS ? .tls : .tcp
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!, using: params)
         try await startConnection(conn)
         return conn
     }

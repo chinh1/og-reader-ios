@@ -122,6 +122,9 @@ enum BackupService {
                 UserDefaults.standard.set(v, forKey: k)
             }
             ServerSettings.shared.reload()
+            AppSettings.shared.reload()
+            AiPrefs.shared.reload()
+            ReadAloudEngine.shared.reload()
         }
 
         let fontsSrc = work.appendingPathComponent("fonts")

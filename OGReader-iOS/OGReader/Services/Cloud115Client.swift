@@ -313,6 +313,11 @@ final class Cloud115Client {
             let opt = try FontManager.shared.importFont(from: targetTmp)
             return "글꼴 추가됨: \(opt.label)"
         }
+        if RemoteFileHelper.audioExts.contains(ext) {
+            let title = (item.name as NSString).deletingPathExtension
+            let entity = OwnAudioImporter.importFolder(urls: [targetTmp], title: title)
+            return "오디오북 추가됨: \(entity.title)"
+        }
         let book = try BookStore.shared.importBook(from: targetTmp, pinned: true)
         return "서재에 추가됨: \(book.title)"
     }

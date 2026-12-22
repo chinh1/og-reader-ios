@@ -87,8 +87,27 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     private var sleepTimer: Timer?
     private var stepTask: Task<Void, Never>?
     private var prefetchTask: Task<Void, Never>?
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
 
     private override init() {
+        self.rate = 1.0
+        self.pitch = 1.0
+        self.selectedVoiceId = ""
+        self.useAzure = false
+        self.usePhonon = true
+        self.phononVoice = PhononVoice.hyesun.rawValue
+        self.phononSplitDialogue = true
+        self.phononDialogueVoice = PhononVoice.yerin.rawValue
+        self.azureRegion = "koreacentral"
+        self.azureVoice = "ko-KR-SunHiNeural"
+        self.scrollWhileAloud = true
+        self.pauseLevel = 2
+        super.init()
+        reload()
+        synthesizer.delegate = self
+    }
+
+    func reload() {
         self.rate = defaults.object(forKey: "tts_rate") as? Float ?? 1.0
         self.pitch = defaults.object(forKey: "tts_pitch") as? Float ?? 1.0
         self.selectedVoiceId = defaults.string(forKey: "tts_voice_id") ?? ""
@@ -101,8 +120,6 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         self.azureVoice = defaults.string(forKey: "tts_azure_voice") ?? "ko-KR-SunHiNeural"
         self.scrollWhileAloud = defaults.object(forKey: "tts_scroll_while") as? Bool ?? true
         self.pauseLevel = defaults.object(forKey: "tts_pause_level") as? Int ?? 2
-        super.init()
-        synthesizer.delegate = self
     }
 
     var azureKey: String {
@@ -132,6 +149,7 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         self.isPlaying = true
         self.statusError = nil
         configureAudioSession()
+        installRemoteCommands()
         updateNowPlaying()
         speakCurrent()
     }
@@ -200,8 +218,47 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         sleepTimer = nil
         sleepAt = nil
         stopSpeakingOnly()
+        removeRemoteCommands()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         onStop?()
+    }
+
+    private func installRemoteCommands() {
+        removeRemoteCommands()
+        let center = MPRemoteCommandCenter.shared()
+        let playTarget = center.playCommand.addTarget { [weak self] _ in
+            guard let self, self.isActive, !self.isPlaying else { return .commandFailed }
+            self.togglePlayPause()
+            return .success
+        }
+        let pauseTarget = center.pauseCommand.addTarget { [weak self] _ in
+            guard let self, self.isActive, self.isPlaying else { return .commandFailed }
+            self.togglePlayPause()
+            return .success
+        }
+        let nextTarget = center.nextTrackCommand.addTarget { [weak self] _ in
+            guard let self, self.isActive else { return .commandFailed }
+            self.nextSentence()
+            return .success
+        }
+        let prevTarget = center.previousTrackCommand.addTarget { [weak self] _ in
+            guard let self, self.isActive else { return .commandFailed }
+            self.prevSentence()
+            return .success
+        }
+        remoteTargets = [
+            (center.playCommand, playTarget),
+            (center.pauseCommand, pauseTarget),
+            (center.nextTrackCommand, nextTarget),
+            (center.previousTrackCommand, prevTarget)
+        ]
+    }
+
+    private func removeRemoteCommands() {
+        for (cmd, target) in remoteTargets {
+            cmd.removeTarget(target)
+        }
+        remoteTargets.removeAll()
     }
 
     func setSleepTimer(minutes: Int) {

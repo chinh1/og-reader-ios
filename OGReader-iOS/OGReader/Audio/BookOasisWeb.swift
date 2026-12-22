@@ -518,37 +518,12 @@ final class BookOasisWeb {
         func fetchOnce() async throws -> (URL, HTTPURLResponse) {
             var req = URLRequest(url: url)
             req.timeoutInterval = 300
-            let (bytes, resp) = try await session.bytes(for: req)
+            let (tmp, resp) = try await BookOasisFileDownloader.download(req, cookieStorage: cookieStorage, onProgress: onProgress)
             guard let http = resp as? HTTPURLResponse else {
+                try? FileManager.default.removeItem(at: tmp)
                 throw HttpError(statusCode: 0, message: "PDF 응답 없음")
             }
-            let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-            if http.statusCode == 401 || ct.contains("text/html") || !(200..<300).contains(http.statusCode) {
-                return (URL(fileURLWithPath: "/dev/null"), http)
-            }
-            let total = http.expectedContentLength
-            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("bo_pdf_\(bookId)_\(UUID().uuidString.prefix(6)).pdf")
-            FileManager.default.createFile(atPath: dest.path, contents: nil)
-            let fh = try FileHandle(forWritingTo: dest)
-            defer { try? fh.close() }
-            var received: Int64 = 0
-            var chunk: [UInt8] = []
-            chunk.reserveCapacity(65536)
-            for try await byte in bytes {
-                chunk.append(byte)
-                if chunk.count >= 65536 {
-                    try fh.write(contentsOf: chunk)
-                    received += Int64(chunk.count)
-                    chunk.removeAll(keepingCapacity: true)
-                    onProgress?(received, total)
-                }
-            }
-            if !chunk.isEmpty {
-                try fh.write(contentsOf: chunk)
-                received += Int64(chunk.count)
-                onProgress?(received, total)
-            }
-            return (dest, http)
+            return (tmp, http)
         }
         var (tmp, http) = try await fetchOnce()
         let ct = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
@@ -561,7 +536,10 @@ final class BookOasisWeb {
             try? FileManager.default.removeItem(at: tmp)
             throw HttpError(statusCode: http.statusCode, message: "PDF 불러오기 오류 (\(http.statusCode))")
         }
-        return tmp
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("bo_pdf_\(bookId)_\(UUID().uuidString.prefix(6)).pdf")
+        try? FileManager.default.removeItem(at: dest)
+        try FileManager.default.moveItem(at: tmp, to: dest)
+        return dest
     }
 
     func downloadBookToTemp(dbType: String = "general", bookId: Int, format: String, title: String) async throws -> URL {
@@ -705,6 +683,59 @@ enum AudioSort: String, CaseIterable, Identifiable {
         case .name: return desc ? "desc" : "asc"
         case .folder: return desc ? "folder_desc" : "folder_asc"
         case .added: return desc ? "date_desc" : "date_asc"
+        }
+    }
+}
+
+private final class BookOasisFileDownloader: NSObject, URLSessionDownloadDelegate {
+    private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+    private var onProgress: ((Int64, Int64) -> Void)?
+    private var downloadedTmp: URL?
+    private var lastUpdate = Date.distantPast
+
+    static func download(_ req: URLRequest, cookieStorage: HTTPCookieStorage, onProgress: ((Int64, Int64) -> Void)?) async throws -> (URL, URLResponse) {
+        let del = BookOasisFileDownloader()
+        del.onProgress = onProgress
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = cookieStorage
+        cfg.httpCookieAcceptPolicy = .always
+        cfg.httpShouldSetCookies = true
+        let session = URLSession(configuration: cfg, delegate: del, delegateQueue: nil)
+        return try await withCheckedThrowingContinuation { cont in
+            del.continuation = cont
+            session.downloadTask(with: req).resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        let now = Date()
+        if now.timeIntervalSince(lastUpdate) >= 0.2 {
+            lastUpdate = now
+            onProgress?(totalBytesWritten, totalBytesExpectedToWrite)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        let safeTmp = FileManager.default.temporaryDirectory.appendingPathComponent("bo_dl_\(UUID().uuidString)")
+        do {
+            try FileManager.default.moveItem(at: location, to: safeTmp)
+            downloadedTmp = safeTmp
+        } catch {
+            downloadedTmp = nil
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        session.finishTasksAndInvalidate()
+        guard let cont = continuation else { return }
+        continuation = nil
+        if let error {
+            if let tmp = downloadedTmp { try? FileManager.default.removeItem(at: tmp) }
+            cont.resume(throwing: error)
+        } else if let tmp = downloadedTmp, let resp = task.response {
+            cont.resume(returning: (tmp, resp))
+        } else {
+            cont.resume(throwing: URLError(.unknown))
         }
     }
 }

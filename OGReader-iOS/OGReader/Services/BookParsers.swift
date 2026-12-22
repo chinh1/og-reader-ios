@@ -194,20 +194,30 @@ enum EpubParser {
             scope = html
         }
 
-        let linkPattern = #"(?is)<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#
-        guard let linkRe = try? NSRegularExpression(pattern: linkPattern) else { return [] }
+        let tokenPattern = #"(?is)<(/?)ol\b[^>]*>|<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>"#
+        guard let tokenRe = try? NSRegularExpression(pattern: tokenPattern) else { return [] }
         let ns = scope as NSString
         var out: [TocItem] = []
-        for m in linkRe.matches(in: scope, range: NSRange(location: 0, length: ns.length)) {
-            let href = ns.substring(with: m.range(at: 1))
-            let title = ns.substring(with: m.range(at: 2))
+        var olDepth = -1
+        for m in tokenRe.matches(in: scope, range: NSRange(location: 0, length: ns.length)) {
+            if m.range(at: 2).location == NSNotFound {
+                let isClose = ns.substring(with: m.range(at: 1)) == "/"
+                if isClose {
+                    olDepth = max(-1, olDepth - 1)
+                } else {
+                    olDepth += 1
+                }
+                continue
+            }
+            let href = ns.substring(with: m.range(at: 2))
+            let title = ns.substring(with: m.range(at: 3))
                 .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
                 .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { continue }
             let resolvedPath = resolve(dir: dir, href: href)
             let frag = href.split(separator: "#", maxSplits: 1).dropFirst().first.map(String.init)
-            out.append(TocItem(title: title, path: resolvedPath, fragment: frag, level: 0))
+            out.append(TocItem(title: title, path: resolvedPath, fragment: frag, level: max(0, olDepth)))
         }
         return out
     }

@@ -22,6 +22,13 @@ final class AiPrefs {
     }
 
     private init() {
+        self.service = .openai
+        self.model = "gpt-4o-mini"
+        self.customUrl = ""
+        reload()
+    }
+
+    func reload() {
         self.service = AiService(rawValue: defaults.string(forKey: "ai_service") ?? "") ?? .openai
         self.model = defaults.string(forKey: "ai_model") ?? "gpt-4o-mini"
         self.customUrl = defaults.string(forKey: "ai_custom_url") ?? ""

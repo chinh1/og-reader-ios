@@ -25,6 +25,11 @@ struct ComicPdfReaderView: View {
 
     @State private var lastActive = Date()
     @State private var timer: Timer?
+    @State private var resolvedBookId: String?
+
+    private var effectiveBookId: String {
+        resolvedBookId ?? bookId
+    }
 
     init(bookId: String, onClose: (() -> Void)? = nil) {
         self.bookId = bookId
@@ -159,7 +164,7 @@ struct ComicPdfReaderView: View {
         .sheet(isPresented: $showBookmarks) {
             NavigationStack {
                 List {
-                    ForEach(AppDatabase.shared.bookmarks(for: bookId)) { bm in
+                    ForEach(AppDatabase.shared.bookmarks(for: effectiveBookId)) { bm in
                         Button {
                             currentPage = min(max(0, bm.spineIndex), max(0, totalPages - 1))
                             showBookmarks = false
@@ -388,7 +393,9 @@ struct ComicPdfReaderView: View {
         if let target = streamTarget {
             let oid = BookOasisSyncHelper.opdsId(serverId: target.server.id, dbType: target.dbType, bookId: target.book.id)
             if let localBook = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil) {
+                resolvedBookId = localBook.id
                 AppSettings.shared.lastOpenBookId = localBook.id
+                startReadingTimer(for: localBook.id)
             }
             totalPages = max(1, target.book.totalPages)
             currentPage = min(max(0, target.book.pagesRead), max(0, totalPages - 1))
@@ -463,12 +470,7 @@ struct ComicPdfReaderView: View {
             totalPages = max(1, slicePaths.count)
         }
         currentPage = min(max(0, b?.spineIndex ?? 0), max(0, totalPages - 1))
-        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
-            if Date().timeIntervalSince(lastActive) < 180 {
-                let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd"
-                AppDatabase.shared.addReadingSeconds(day: df.string(from: Date()), bookId: bookId, add: 5)
-            }
-        }
+        startReadingTimer(for: bookId)
         if let bo = BookOasisSyncHelper.parse(b?.opdsId),
            let srv = ServerSettings.shared.get(bo.serverId) {
             Task {
@@ -558,10 +560,21 @@ struct ComicPdfReaderView: View {
         }
     }
 
+    private func startReadingTimer(for id: String) {
+        timer?.invalidate()
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
+            if Date().timeIntervalSince(lastActive) < 180 {
+                AppDatabase.shared.addReadingSeconds(day: df.string(from: Date()), bookId: id, add: 5)
+            }
+        }
+    }
+
     private func toggleBookmark() {
         let bm = BookmarkEntity(
             id: UUID().uuidString,
-            bookId: bookId,
+            bookId: effectiveBookId,
             spineIndex: currentPage,
             fraction: 0,
             snippet: "\(currentPage + 1)쪽",
@@ -675,14 +688,39 @@ private struct ZoomableComicPage: UIViewRepresentable {
     }
 }
 
+private final class LocalComicImageCache {
+    static let shared = LocalComicImageCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 40
+    }
+
+    func image(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func set(_ image: UIImage, for key: String) {
+        cache.setObject(image, forKey: key as NSString)
+    }
+}
+
 private func loadSlicedImage(bookId: String, relPath: String, half: Int?) -> UIImage? {
+    let key = "\(bookId)|\(relPath)|\(half ?? -1)" as String
+    if let hit = LocalComicImageCache.shared.image(for: key) { return hit }
     let url = BookStore.shared.contentDir(for: bookId).appendingPathComponent(relPath)
     guard let img = UIImage(contentsOfFile: url.path) else { return nil }
-    guard let half, let cg = img.cgImage else { return img }
-    let w = cg.width
-    let h = cg.height
-    let rect = CGRect(x: half == 0 ? 0 : w / 2, y: 0, width: w / 2, height: h)
-    return cg.cropping(to: rect).map { UIImage(cgImage: $0, scale: img.scale, orientation: img.imageOrientation) } ?? img
+    let result: UIImage
+    if let half, let cg = img.cgImage {
+        let w = cg.width
+        let h = cg.height
+        let rect = CGRect(x: half == 0 ? 0 : w / 2, y: 0, width: w / 2, height: h)
+        result = cg.cropping(to: rect).map { UIImage(cgImage: $0, scale: img.scale, orientation: img.imageOrientation) } ?? img
+    } else {
+        result = img
+    }
+    LocalComicImageCache.shared.set(result, for: key)
+    return result
 }
 
 private struct PdfKitRepresentable: UIViewRepresentable {

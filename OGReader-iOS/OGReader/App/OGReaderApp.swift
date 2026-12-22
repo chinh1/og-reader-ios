@@ -1,10 +1,30 @@
 import SwiftUI
+import UserNotifications
+
+private final class HabitNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = HabitNotificationDelegate()
+    var onOpenHabitBook: (() -> Void)?
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if response.notification.request.identifier == "og_habit" {
+            DispatchQueue.main.async {
+                self.onOpenHabitBook?()
+            }
+        }
+        completionHandler()
+    }
+}
 
 @main
 struct OGReaderApp: App {
     @Namespace private var readerNamespace
     @State private var selectedTab = 0
     @State private var openingBook: BookEntity?
+    @State private var pendingHighlight: (bookId: String, spineIndex: Int, highlightId: String)?
     @State private var showAudioPlayer = false
     @State private var openAlertMessage: String?
     @State private var didAutoResume = false
@@ -29,7 +49,9 @@ struct OGReaderApp: App {
             }
         }
         .preferredColorScheme(settings.themeMode.preferredColorScheme)
-        .fullScreenCover(item: $openingBook) { book in
+        .fullScreenCover(item: $openingBook, onDismiss: {
+            pendingHighlight = nil
+        }) { book in
             readerDestination(for: book)
         }
         .fullScreenCover(isPresented: $showAudioPlayer) {
@@ -47,7 +69,13 @@ struct OGReaderApp: App {
         } message: {
             Text(openAlertMessage ?? "")
         }
-        .onAppear(perform: handleAutoResume)
+        .onAppear {
+            UNUserNotificationCenter.current().delegate = HabitNotificationDelegate.shared
+            HabitNotificationDelegate.shared.onOpenHabitBook = {
+                openLastReadBook()
+            }
+            handleAutoResume()
+        }
     }
 
     private var mainTabs: some View {
@@ -68,7 +96,12 @@ struct OGReaderApp: App {
             .tag(1)
 
             NavigationStack {
-                HighlightsHubView()
+                HighlightsHubView { bookId, spineIndex, hlId in
+                    if let b = AppDatabase.shared.getBook(bookId) {
+                        pendingHighlight = (bookId: bookId, spineIndex: spineIndex, highlightId: hlId)
+                        openingBook = b
+                    }
+                }
             }
             .tabItem { Label("하이라이트", systemImage: "highlighter") }
             .tag(2)
@@ -109,7 +142,12 @@ struct OGReaderApp: App {
             } else if book.isComic || book.isPdf {
                 ComicPdfReaderView(bookId: book.id)
             } else {
-                EpubReaderView(bookId: book.id)
+                let jump = (pendingHighlight?.bookId == book.id) ? pendingHighlight : nil
+                EpubReaderView(
+                    bookId: book.id,
+                    initialSpineIndex: jump?.spineIndex,
+                    initialHighlightId: jump?.highlightId
+                )
             }
         }
         if #available(iOS 18.0, *) {
@@ -128,8 +166,25 @@ struct OGReaderApp: App {
             } catch {
                 openAlertMessage = "글꼴 가져오기 실패: \(error.localizedDescription)"
             }
+        } else if RemoteFileHelper.audioExts.contains(ext) {
+            let title = url.deletingPathExtension().lastPathComponent
+            let entity = OwnAudioImporter.importFolder(urls: [url], title: title)
+            if let own = OwnAudioImporter.loadOwnBook(rowId: entity.id) {
+                AudioPlaybackManager.shared.open(book: own)
+                showAudioPlayer = true
+            } else {
+                openAlertMessage = "오디오북이 추가되었습니다: \(entity.title)"
+            }
         } else if let imported = try? BookStore.shared.importBook(from: url, pinned: true) {
             openingBook = imported
+        }
+    }
+
+    private func openLastReadBook() {
+        let target = settings.lastOpenBookId.flatMap { AppDatabase.shared.getBook($0) }
+            ?? AppDatabase.shared.books.filter { ($0.lastReadAt ?? 0) > 0 && !$0.isAudiobook }.max(by: { ($0.lastReadAt ?? 0) < ($1.lastReadAt ?? 0) })
+        if let target, openingBook == nil {
+            openingBook = target
         }
     }
 

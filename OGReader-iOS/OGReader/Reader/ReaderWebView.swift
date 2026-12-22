@@ -149,6 +149,7 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
     var onEdge: ((Int, Float) -> Void)?
     var onChapterPromoted: ((Int, Int, Int) -> Void)?
     var onLink: ((String) -> Void)?
+    var onJump: (() -> Void)?
     var onReady: (() -> Void)?
     var onCopy: ((String) -> Void)?
     var onWebProcessTerminated: (() -> Void)?
@@ -295,6 +296,8 @@ final class ReaderWebBridgeController: NSObject, WKScriptMessageHandler, WKNavig
                 self.performTurnAnimation(dir: dir)
             case "link":
                 if let u = args.first as? String { self.onLink?(u) }
+            case "jump":
+                self.onJump?()
             case "ready":
                 self.finishChapterTransition()
                 self.onReady?()

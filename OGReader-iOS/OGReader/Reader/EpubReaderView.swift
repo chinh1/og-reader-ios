@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 
 struct EpubReaderView: View {
     let bookId: String
+    var initialSpineIndex: Int? = nil
+    var initialHighlightId: String? = nil
     var onOpenNextVolume: ((BookEntity) -> Void)?
     var onClose: (() -> Void)?
 
@@ -27,6 +29,7 @@ struct EpubReaderView: View {
     @State private var focusHighlightId: String?
     @State private var findQuery: String?
     @State private var findNth = 0
+    @State private var jumpBackStack: [(spine: Int, fraction: Float)] = []
 
     @State private var htmlContent = ""
     @State private var baseURL: URL?
@@ -62,6 +65,7 @@ struct EpubReaderView: View {
 
     // Search
     @State private var searchQuery = ""
+    @State private var isSearchingBook = false
     @State private var searchResults: [(spine: Int, chapterTitle: String, snippet: String, nth: Int)] = []
 
     // Reading Time
@@ -77,8 +81,10 @@ struct EpubReaderView: View {
         var id: Int { hashValue }
     }
 
-    init(bookId: String, onOpenNextVolume: ((BookEntity) -> Void)? = nil, onClose: (() -> Void)? = nil) {
+    init(bookId: String, initialSpineIndex: Int? = nil, initialHighlightId: String? = nil, onOpenNextVolume: ((BookEntity) -> Void)? = nil, onClose: (() -> Void)? = nil) {
         self.bookId = bookId
+        self.initialSpineIndex = initialSpineIndex
+        self.initialHighlightId = initialHighlightId
         self.onOpenNextVolume = onOpenNextVolume
         self.onClose = onClose
         _prefs = State(initialValue: BookReaderPrefs(bookId: bookId))
@@ -165,6 +171,32 @@ struct EpubReaderView: View {
                     withAnimation { showAaPanel = false }
                 })
                 .transition(.move(edge: .bottom))
+            }
+
+            // Jump Back Pill (after footnote / internal link jump)
+            if let prevLoc = jumpBackStack.last, !showBars, !showAaPanel {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Button {
+                            _ = jumpBackStack.popLast()
+                            loadChapter(prevLoc.spine, start: prevLoc.fraction)
+                        } label: {
+                            Label("원래 위치로", systemImage: "arrow.uturn.backward")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(resolvedTheme.fgColor)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(resolvedTheme.bgColor.opacity(0.95), in: Capsule())
+                                .overlay(Capsule().stroke(resolvedTheme.ruleColor, lineWidth: 1))
+                                .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+                        }
+                        Spacer()
+                    }
+                    .padding(.leading, 16)
+                    .padding(.bottom, ReadAloudEngine.shared.isActive ? 78 : 26)
+                }
+                .transition(.opacity)
             }
 
             // Toast
@@ -554,6 +586,18 @@ struct EpubReaderView: View {
                     set: { prefs.publisherStyle = $0; reloadCurrentChapter(start: chapterFraction) }
                 ))
                 .font(.subheadline)
+
+                if prefs.mode == .page {
+                    Toggle("맞쪽 (두 쪽 보기)", isOn: Binding(
+                        get: { prefs.doubleSpread },
+                        set: {
+                            prefs.doubleSpread = $0
+                            bridge.evalAll("window.Reader && window.Reader.setSpread(\($0 ? "true" : "false"));")
+                            preloadAdjacentChapters(for: spineIndex)
+                        }
+                    ))
+                    .font(.subheadline)
+                }
             }
         }
         .padding(18)
@@ -644,7 +688,11 @@ struct EpubReaderView: View {
                     HStack {
                         TextField("검색어 입력", text: $searchQuery)
                             .onSubmit { runBookSearch() }
-                        Button("검색") { runBookSearch() }
+                        if isSearchingBook {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Button("검색") { runBookSearch() }
+                        }
                     }
                     ForEach(Array(searchResults.enumerated()), id: \.offset) { _, res in
                         Button {
@@ -723,6 +771,13 @@ struct EpubReaderView: View {
                             get: { ReadAloudEngine.shared.rate },
                             set: { ReadAloudEngine.shared.rate = $0 }
                         ), in: 0.5...2.0, step: 0.05)
+                    }
+                    HStack {
+                        Text("높낮이: \(String(format: "%.2f", ReadAloudEngine.shared.pitch))")
+                        Slider(value: Binding(
+                            get: { ReadAloudEngine.shared.pitch },
+                            set: { ReadAloudEngine.shared.pitch = $0 }
+                        ), in: 0.75...1.5, step: 0.05)
                     }
                     Picker("문장 사이 쉬기", selection: Binding(
                         get: { ReadAloudEngine.shared.pauseLevel },
@@ -945,8 +1000,12 @@ struct EpubReaderView: View {
         let b = AppDatabase.shared.getBook(bookId)
         book = b
         pkg = BookStore.shared.loadEpubPackage(bookId: bookId)
-        spineIndex = min(max(0, b?.spineIndex ?? 0), max(0, (pkg?.spine.count ?? 1) - 1))
-        chapterFraction = b?.chapterFraction ?? 0
+        let targetSpine = initialSpineIndex ?? b?.spineIndex ?? 0
+        spineIndex = min(max(0, targetSpine), max(0, (pkg?.spine.count ?? 1) - 1))
+        chapterFraction = (initialSpineIndex != nil) ? 0 : (b?.chapterFraction ?? 0)
+        if let initialHighlightId {
+            focusHighlightId = initialHighlightId
+        }
 
         if AppSettings.shared.keepScreenOn {
             UIApplication.shared.isIdleTimerDisabled = true
@@ -955,32 +1014,44 @@ struct EpubReaderView: View {
         setupBridgeCallbacks()
         loadChapter(spineIndex, start: chapterFraction)
 
+        if AppSettings.shared.resumeAloudOnReopen,
+           UserDefaults.standard.string(forKey: "aloud_resume_book_id") == bookId {
+            UserDefaults.standard.removeObject(forKey: "aloud_resume_book_id")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                if !ReadAloudEngine.shared.isActive {
+                    self.startOrShowTts()
+                }
+            }
+        }
+
         // Reading time tracker
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
         timeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
             if Date().timeIntervalSince(lastActiveTime) < 180 {
-                let df = DateFormatter()
-                df.dateFormat = "yyyy-MM-dd"
                 AppDatabase.shared.addReadingSeconds(day: df.string(from: Date()), bookId: bookId, add: 5)
             }
         }
 
         // KoSync Pull
-        Task {
-            if let acc = KoSyncService.shared.account(), let doc = b?.kosyncDoc,
-               let remote = await KoSyncService.shared.pull(account: acc, document: doc),
-               let pct = remote.percentage,
-               KoSyncService.shared.isNewerElsewhere(remote, localLastReadAt: b?.lastReadAt, differs: abs(pct - (b?.progress ?? 0)) > 0.01) {
-                KoSyncService.shared.clearAhead(bookId: bookId)
-                jumpToOverallFraction(pct)
-                showToast("다른 기기 위치(\(Int(pct * 100))%)로 이동했습니다")
-            }
-            if let bo = BookOasisSyncHelper.parse(b?.opdsId),
-               let srv = ServerSettings.shared.get(bo.serverId),
-               let st = try? await BookOasisWeb.of(server: srv).getProgressState(dbType: bo.dbType, bookId: bo.bookId),
-               st.progress > 0,
-               abs(st.progress - (b?.progress ?? 0)) > 0.02 {
-                jumpToOverallFraction(st.progress)
-                showToast("북오아시스 위치(\(Int(st.progress * 100))%)로 이동했습니다")
+        if initialHighlightId == nil {
+            Task {
+                if let acc = KoSyncService.shared.account(), let doc = b?.kosyncDoc,
+                   let remote = await KoSyncService.shared.pull(account: acc, document: doc),
+                   let pct = remote.percentage,
+                   KoSyncService.shared.isNewerElsewhere(remote, localLastReadAt: b?.lastReadAt, differs: abs(pct - (b?.progress ?? 0)) > 0.01) {
+                    KoSyncService.shared.clearAhead(bookId: bookId)
+                    jumpToOverallFraction(pct)
+                    showToast("다른 기기 위치(\(Int(pct * 100))%)로 이동했습니다")
+                }
+                if let bo = BookOasisSyncHelper.parse(b?.opdsId),
+                   let srv = ServerSettings.shared.get(bo.serverId),
+                   let st = try? await BookOasisWeb.of(server: srv).getProgressState(dbType: bo.dbType, bookId: bo.bookId),
+                   st.progress > 0,
+                   abs(st.progress - (b?.progress ?? 0)) > 0.02 {
+                    jumpToOverallFraction(st.progress)
+                    showToast("북오아시스 위치(\(Int(st.progress * 100))%)로 이동했습니다")
+                }
             }
         }
     }
@@ -989,6 +1060,9 @@ struct EpubReaderView: View {
         timeTimer?.invalidate()
         timeTimer = nil
         UIApplication.shared.isIdleTimerDisabled = false
+        if ReadAloudEngine.shared.isPlaying {
+            UserDefaults.standard.set(bookId, forKey: "aloud_resume_book_id")
+        }
         saveCurrentPlace()
         if let b = AppDatabase.shared.getBook(bookId) {
             KoSyncService.shared.pushInBackground(document: b.kosyncDoc, progress: "\(spineIndex):\(chapterFraction)", percentage: b.progress)
@@ -1110,9 +1184,35 @@ struct EpubReaderView: View {
             self.saveCurrentPlace()
             self.preloadAdjacentChapters(for: newSpine)
         }
+        bridge.onJump = {
+            self.jumpBackStack.append((spine: self.spineIndex, fraction: self.chapterFraction))
+        }
         bridge.onLink = { urlStr in
             if urlStr.hasPrefix("http://") || urlStr.hasPrefix("https://"), let u = URL(string: urlStr) {
                 UIApplication.shared.open(u)
+                return
+            }
+            if urlStr.hasPrefix("ogreader://local/books/"), let pkg = self.pkg {
+                let prefix = "ogreader://local/books/\(self.bookId)/content/"
+                let noFrag = urlStr.split(separator: "#", maxSplits: 1).first.map(String.init) ?? urlStr
+                let frag = urlStr.split(separator: "#", maxSplits: 1).dropFirst().first.map { String($0).removingPercentEncoding ?? String($0) }
+                let relPath: String
+                if noFrag.hasPrefix(prefix) {
+                    relPath = String(noFrag.dropFirst(prefix.count))
+                } else if let u = URL(string: noFrag), let r = u.path.range(of: "/content/") {
+                    relPath = String(u.path[r.upperBound...])
+                } else {
+                    return
+                }
+                let decoded = relPath.removingPercentEncoding ?? relPath
+                let targetIdx = pkg.spineIndex(of: decoded)
+                if targetIdx >= 0 {
+                    self.jumpBackStack.append((spine: self.spineIndex, fraction: self.chapterFraction))
+                    self.anchorId = frag
+                    self.loadChapter(targetIdx, start: 0)
+                } else {
+                    self.showToast("연결된 책 내부 페이지를 찾지 못했습니다")
+                }
             }
         }
         bridge.onCopy = { _ in
@@ -1144,6 +1244,7 @@ struct EpubReaderView: View {
         let liftHeads: Bool
         let publisherStyle: Bool
         let theme: ReaderTheme
+        let spread: Bool
     }
 
     private func currentRenderInputs(pkg: EpubPackage) -> ChapterRenderInputs {
@@ -1166,7 +1267,8 @@ struct EpubReaderView: View {
             showHead: AppSettings.shared.showHead,
             liftHeads: prefs.liftHeads,
             publisherStyle: prefs.publisherStyle,
-            theme: resolvedTheme
+            theme: resolvedTheme,
+            spread: prefs.doubleSpread
         )
     }
 
@@ -1205,7 +1307,7 @@ struct EpubReaderView: View {
             find: find,
             findNth: findNth,
             animate: inputs.animate,
-            spread: false,
+            spread: inputs.spread,
             weight: inputs.weight,
             colors: ReaderHtmlBuilder.highlightColors,
             docUrl: doc.url,
@@ -1234,7 +1336,7 @@ struct EpubReaderView: View {
         preloadGen += 1
         let gen = preloadGen
         let inputs = currentRenderInputs(pkg: pkg)
-        let key = "\(inputs.fontId)|\(inputs.fontPx)|\(inputs.lineHeight)|\(inputs.weight)|\(inputs.marginH)|\(inputs.padTop)|\(inputs.theme.rawValue)|\(inputs.showHead)"
+        let key = "\(inputs.fontId)|\(inputs.fontPx)|\(inputs.lineHeight)|\(inputs.weight)|\(inputs.marginH)|\(inputs.padTop)|\(inputs.theme.rawValue)|\(inputs.showHead)|\(inputs.spread)"
         let targets: [(dir: Int, idx: Int, start: Float)] = [
             (1, index + 1, 0),
             (-1, index - 1, 1)
@@ -1412,26 +1514,35 @@ struct EpubReaderView: View {
     private func runBookSearch() {
         guard let pkg else { return }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { searchResults = []; return }
-        var hits: [(Int, String, String, Int)] = []
-        for (i, sp) in pkg.spine.enumerated() {
-            let doc = ChapterLoader.load(bookId: bookId, path: sp.path)
-            let plain = ChapterText.extract(fromHtml: doc.bodyHtml)
-            var searchStart = plain.startIndex
-            var nth = 0
-            while let range = plain.range(of: q, options: .caseInsensitive, range: searchStart..<plain.endIndex) {
-                let snipStart = plain.index(range.lowerBound, offsetBy: -20, limitedBy: plain.startIndex) ?? plain.startIndex
-                let snipEnd = plain.index(range.upperBound, offsetBy: 40, limitedBy: plain.endIndex) ?? plain.endIndex
-                let snip = String(plain[snipStart..<snipEnd]).replacingOccurrences(of: "\n", with: " ")
-                let chapName = pkg.toc.first(where: { $0.path == sp.path })?.title ?? "제 \(i + 1)장"
-                hits.append((i, chapName, snip, nth))
-                nth += 1
-                searchStart = range.upperBound
+        guard !q.isEmpty else { searchResults = []; isSearchingBook = false; return }
+        let bid = bookId
+        let spineCopy = pkg.spine
+        let tocCopy = pkg.toc
+        isSearchingBook = true
+        Task.detached(priority: .userInitiated) {
+            var hits: [(Int, String, String, Int)] = []
+            for (i, sp) in spineCopy.enumerated() {
+                let doc = ChapterLoader.load(bookId: bid, path: sp.path)
+                let plain = ChapterText.extract(fromHtml: doc.bodyHtml)
+                var searchStart = plain.startIndex
+                var nth = 0
+                while let range = plain.range(of: q, options: .caseInsensitive, range: searchStart..<plain.endIndex) {
+                    let snipStart = plain.index(range.lowerBound, offsetBy: -20, limitedBy: plain.startIndex) ?? plain.startIndex
+                    let snipEnd = plain.index(range.upperBound, offsetBy: 40, limitedBy: plain.endIndex) ?? plain.endIndex
+                    let snip = String(plain[snipStart..<snipEnd]).replacingOccurrences(of: "\n", with: " ")
+                    let chapName = tocCopy.first(where: { $0.path == sp.path })?.title ?? "제 \(i + 1)장"
+                    hits.append((i, chapName, snip, nth))
+                    nth += 1
+                    searchStart = range.upperBound
+                    if hits.count >= 100 { break }
+                }
                 if hits.count >= 100 { break }
             }
-            if hits.count >= 100 { break }
+            await MainActor.run {
+                self.searchResults = hits
+                self.isSearchingBook = false
+            }
         }
-        searchResults = hits
     }
 
     // MARK: - AI Tasks

@@ -104,6 +104,38 @@ final class AppSettings {
     }
 
     private init() {
+        self.themeMode = .system
+        self.uiScale = 2
+        self.useEmojiIcons = true
+        self.wifiOnlyDownloads = false
+        self.cacheLimitMB = 512
+        self.prefetchNextVolume = true
+        self.habitReminderEnabled = false
+        self.habitReminderHour = 21
+        self.habitReminderMinute = 0
+        self.resumeAloudOnReopen = true
+        self.defaultFontPx = 18
+        self.defaultLineHeight = 18
+        self.defaultMarginH = 24
+        self.defaultMarginV = 20
+        self.defaultTheme = .auto
+        self.defaultMode = .page
+        self.defaultTurnStyle = .cover
+        self.defaultFontId = "serif"
+        self.defaultWeight = 0
+        self.defaultPublisherStyle = true
+        self.defaultLiftHeads = true
+        self.defaultSpreadMode = 0
+        self.keepScreenOn = true
+        self.hideStatusBar = true
+        self.showHead = true
+        self.autoResumeLastBook = true
+        self.lastOpenBookId = nil
+        self.bookOasisStreamMode = true
+        reload()
+    }
+
+    func reload() {
         self.themeMode = AppThemeMode(rawValue: defaults.string(forKey: "app_theme_mode") ?? "") ?? .system
         self.uiScale = defaults.object(forKey: "app_ui_scale") as? Int ?? 2
         self.useEmojiIcons = defaults.object(forKey: "app_emoji_icons") as? Bool ?? true

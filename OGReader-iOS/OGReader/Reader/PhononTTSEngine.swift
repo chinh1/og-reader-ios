@@ -143,6 +143,11 @@ final class PhononTTSEngine: NSObject {
                         pending.resume(throwing: err)
                     }
                 }
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 45_000_000_000)
+                    guard let self, let pending = self.synthContinuations.removeValue(forKey: reqId) else { return }
+                    pending.resume(throwing: HttpError(statusCode: 0, message: "Phonon 합성 시간 초과"))
+                }
             }
         } catch {
             let msg = error.localizedDescription.lowercased()
@@ -306,6 +311,7 @@ final class PhononTTSEngine: NSObject {
             let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: config)
             wv.alpha = 0.01
             wv.isUserInteractionEnabled = false
+            wv.navigationDelegate = self
             if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
                let win = scene.windows.first {
                 win.addSubview(wv)
@@ -476,6 +482,30 @@ extension PhononTTSEngine: WKScriptMessageHandler {
                 self.voiceContinuations.removeValue(forKey: reqId)?.resume(throwing: HttpError(statusCode: 0, message: msg))
             default:
                 break
+            }
+        }
+    }
+}
+
+extension PhononTTSEngine: WKNavigationDelegate {
+    nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor in
+            self.isReady = false
+            self.loadedVoiceNames.removeAll()
+            let err = HttpError(statusCode: 0, message: "Phonon 음성 엔진 프로세스가 종료되었습니다")
+            if let cont = self.loadContinuation {
+                self.loadContinuation = nil
+                cont.resume(throwing: err)
+            }
+            let pendingSynth = self.synthContinuations
+            self.synthContinuations.removeAll()
+            for (_, cont) in pendingSynth {
+                cont.resume(throwing: err)
+            }
+            let pendingVoice = self.voiceContinuations
+            self.voiceContinuations.removeAll()
+            for (_, cont) in pendingVoice {
+                cont.resume(throwing: err)
             }
         }
     }

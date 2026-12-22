@@ -241,6 +241,102 @@ final class AppDatabase {
         reloadAllSync()
     }
 
+    private func reloadBooks() {
+        var list: [BookEntity] = []
+        queue.sync {
+            guard let db else { return }
+            list = queryBooks(db)
+        }
+        if Thread.isMainThread { books = list }
+        else { DispatchQueue.main.async { self.books = list } }
+    }
+
+    private func reloadHighlights() {
+        var list: [HighlightEntity] = []
+        queue.sync {
+            guard let db else { return }
+            list = queryHighlights(db)
+        }
+        if Thread.isMainThread { highlights = list }
+        else { DispatchQueue.main.async { self.highlights = list } }
+    }
+
+    private func reloadBookmarks() {
+        var list: [BookmarkEntity] = []
+        queue.sync {
+            guard let db else { return }
+            list = queryBookmarks(db)
+        }
+        if Thread.isMainThread { bookmarks = list }
+        else { DispatchQueue.main.async { self.bookmarks = list } }
+    }
+
+    private func reloadReadingTimes() {
+        var list: [ReadingTimeEntity] = []
+        queue.sync {
+            guard let db else { return }
+            list = queryReadingTime(db)
+        }
+        if Thread.isMainThread { readingTimes = list }
+        else { DispatchQueue.main.async { self.readingTimes = list } }
+    }
+
+    private func reloadCollections() {
+        var cols: [CollectionEntity] = []
+        var links: [BookCollectionEntity] = []
+        queue.sync {
+            guard let db else { return }
+            cols = queryCollections(db)
+            links = queryBookCollections(db)
+        }
+        let apply = {
+            self.collections = cols
+            self.bookCollections = links
+        }
+        if Thread.isMainThread { apply() }
+        else { DispatchQueue.main.async(execute: apply) }
+    }
+
+    private func reloadRemovedBooks() {
+        var list: [RemovedBookEntity] = []
+        queue.sync {
+            guard let db else { return }
+            list = queryRemovedBooks(db)
+        }
+        if Thread.isMainThread { removedBooks = list }
+        else { DispatchQueue.main.async { self.removedBooks = list } }
+    }
+
+    private func reloadReviews() {
+        var list: [ReviewEntity] = []
+        queue.sync {
+            guard let db else { return }
+            list = queryReviews(db)
+        }
+        if Thread.isMainThread { reviews = list }
+        else { DispatchQueue.main.async { self.reviews = list } }
+    }
+
+    private func reloadAudioMarks() {
+        var list: [AudioMarkEntity] = []
+        queue.sync {
+            guard let db else { return }
+            list = queryAudioMarks(db)
+        }
+        if Thread.isMainThread { audioMarks = list }
+        else { DispatchQueue.main.async { self.audioMarks = list } }
+    }
+
+    private func reloadPron() {
+        var list: [PronEntity] = []
+        queue.sync {
+            guard let db else { return }
+            list = queryPron(db)
+        }
+        if Thread.isMainThread { pronEntries = list }
+        else { DispatchQueue.main.async { self.pronEntries = list } }
+    }
+
     // MARK: - Books CRUD
 
     func getBook(_ id: String) -> BookEntity? {
@@ -286,7 +382,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadBooks()
     }
 
     func savePosition(bookId: String, spineIndex: Int, fraction: Float, progress: Float, now: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
@@ -304,7 +400,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadBooks()
     }
 
     func setPinned(bookId: String, pinned: Bool) {
@@ -319,7 +415,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadBooks()
     }
 
     func setFinished(bookId: String, finishedAt: Int64?) {
@@ -334,7 +430,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadBooks()
     }
 
     func renameBook(bookId: String, title: String) {
@@ -349,7 +445,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadBooks()
     }
 
     func setKosyncDoc(bookId: String, doc: String?) {
@@ -364,7 +460,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadBooks()
     }
 
     func deleteBook(id: String) {
@@ -382,7 +478,7 @@ final class AppDatabase {
                 }
             }
         }
-        publishChanges()
+        reloadBooks(); reloadCollections()
     }
 
     // MARK: - Highlights & Bookmarks
@@ -409,7 +505,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadHighlights()
     }
 
     func deleteHighlight(id: String) {
@@ -422,7 +518,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadHighlights()
     }
 
     func deleteHighlights(for bookId: String) {
@@ -435,7 +531,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadHighlights()
     }
 
     func moveHighlights(from: String, to: String) {
@@ -449,7 +545,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadHighlights()
     }
 
     func bookmarks(for bookId: String) -> [BookmarkEntity] {
@@ -472,7 +568,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadBookmarks()
     }
 
     func deleteBookmark(id: String) {
@@ -485,7 +581,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadBookmarks()
     }
 
     func deleteBookmarks(for bookId: String) {
@@ -498,7 +594,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadBookmarks()
     }
 
     // MARK: - Reading Time
@@ -520,7 +616,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadReadingTimes()
     }
 
     // MARK: - Collections
@@ -551,7 +647,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadCollections()
     }
 
     func renameCollection(id: String, name: String) {
@@ -565,7 +661,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadCollections()
     }
 
     func deleteCollection(id: String) {
@@ -580,7 +676,7 @@ final class AppDatabase {
                 }
             }
         }
-        publishChanges()
+        reloadCollections()
     }
 
     func linkBook(_ bookId: String, to collectionId: String) {
@@ -596,7 +692,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadCollections()
     }
 
     func unlinkBook(_ bookId: String, from collectionId: String) {
@@ -610,7 +706,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadCollections()
     }
 
     func collections(for bookId: String) -> [CollectionEntity] {
@@ -643,7 +739,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadRemovedBooks()
     }
 
     func deleteRemovedBook(id: String) {
@@ -656,7 +752,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadRemovedBooks()
     }
 
     func upsertReview(_ r: ReviewEntity) {
@@ -674,7 +770,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadReviews()
     }
 
     func deleteReview(bookId: String) {
@@ -687,7 +783,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadReviews()
     }
 
     func upsertAudioMark(_ m: AudioMarkEntity) {
@@ -709,7 +805,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadAudioMarks()
     }
 
     func deleteAudioMark(id: String) {
@@ -722,7 +818,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadAudioMarks()
     }
 
     func upsertPron(_ p: PronEntity) {
@@ -738,7 +834,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadPron()
     }
 
     func deletePron(word: String) {
@@ -751,7 +847,7 @@ final class AppDatabase {
                 sqlite3_step(stmt)
             }
         }
-        publishChanges()
+        reloadPron()
     }
 
     // MARK: - Private Queries

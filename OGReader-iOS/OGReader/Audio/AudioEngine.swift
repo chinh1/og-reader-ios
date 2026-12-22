@@ -630,6 +630,8 @@ final class AudioPlaybackManager {
     private var lastSavedAt = Date.distantPast
     private var listenedAccum: Double = 0
     private var lastTickDate = Date()
+    private var cachedArtworkBookId: String?
+    private var cachedArtwork: MPMediaItemArtwork?
 
     private init() {
         let saved = UserDefaults.standard.object(forKey: "audio_speed") as? Float ?? 1.0
@@ -758,6 +760,8 @@ final class AudioPlaybackManager {
         audioPlayer = nil
         book = nil
         playing = false
+        cachedArtworkBookId = nil
+        cachedArtwork = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
@@ -1232,6 +1236,12 @@ final class AudioPlaybackManager {
                     try? data.write(to: dest)
                     var updated = row; updated.hasCover = true
                     AppDatabase.shared.upsertBook(updated)
+                    await MainActor.run {
+                        if self.cachedArtworkBookId == rowId {
+                            self.cachedArtworkBookId = nil
+                            self.cachedArtwork = nil
+                        }
+                    }
                 }
             }
         }
@@ -1246,29 +1256,35 @@ final class AudioPlaybackManager {
     private func setupRemoteCommands() {
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.addTarget { [weak self] _ in
-            if self?.playing == false { self?.togglePlayPause() }
+            guard let self, self.book != nil else { return .commandFailed }
+            if !self.playing { self.togglePlayPause() }
             return .success
         }
         center.pauseCommand.addTarget { [weak self] _ in
-            if self?.playing == true { self?.togglePlayPause() }
+            guard let self, self.book != nil else { return .commandFailed }
+            if self.playing { self.togglePlayPause() }
             return .success
         }
         center.skipBackwardCommand.preferredIntervals = [15]
         center.skipBackwardCommand.addTarget { [weak self] _ in
-            self?.seekBy(deltaSec: -15)
+            guard let self, self.book != nil else { return .commandFailed }
+            self.seekBy(deltaSec: -15)
             return .success
         }
         center.skipForwardCommand.preferredIntervals = [30]
         center.skipForwardCommand.addTarget { [weak self] _ in
-            self?.seekBy(deltaSec: 30)
+            guard let self, self.book != nil else { return .commandFailed }
+            self.seekBy(deltaSec: 30)
             return .success
         }
         center.nextTrackCommand.addTarget { [weak self] _ in
-            self?.nextTrack()
+            guard let self, self.book != nil else { return .commandFailed }
+            self.nextTrack()
             return .success
         }
         center.previousTrackCommand.addTarget { [weak self] _ in
-            self?.prevTrack()
+            guard let self, self.book != nil else { return .commandFailed }
+            self.prevTrack()
             return .success
         }
     }
@@ -1284,9 +1300,17 @@ final class AudioPlaybackManager {
             MPMediaItemPropertyPlaybackDuration: durationSec,
             MPNowPlayingInfoPropertyPlaybackRate: playing ? rate : 0
         ]
-        let coverFile = BookStore.shared.coverURL(for: book.rowId)
-        if let img = UIImage(contentsOfFile: coverFile.path) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        if cachedArtworkBookId != book.rowId {
+            cachedArtworkBookId = book.rowId
+            let coverFile = BookStore.shared.coverURL(for: book.rowId)
+            if let img = UIImage(contentsOfFile: coverFile.path) {
+                cachedArtwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            } else {
+                cachedArtwork = nil
+            }
+        }
+        if let art = cachedArtwork {
+            info[MPMediaItemPropertyArtwork] = art
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -1338,16 +1362,23 @@ final class AudioDownloadManager {
             try? data.write(to: dir.appendingPathComponent("book.json"))
         }
 
+        var pending: [(AudioTrack, String, URL)] = []
         for track in book.tracks {
             let dest = dir.appendingPathComponent("\(track.id).ogr")
             if FileManager.default.fileExists(atPath: dest.path) { continue }
             let jobId = "\(rowId)_\(track.id)"
             jobs.append(TrackJob(id: jobId, bookTitle: book.title, trackTitle: track.title))
-            Task {
+            pending.append((track, jobId, dest))
+        }
+        guard !pending.isEmpty else { return }
+        Task {
+            for (track, jobId, dest) in pending {
                 do {
                     let bytes = try await web.bytes("/api/media/audiobooks/\(book.id)/tracks/\(track.id)/stream")
-                    let encrypted = MediaCrypt.encryptData(bytes)
-                    try encrypted.write(to: dest)
+                    try autoreleasepool {
+                        let encrypted = MediaCrypt.encryptData(bytes)
+                        try encrypted.write(to: dest, options: .atomic)
+                    }
                     await MainActor.run {
                         if let i = self.jobs.firstIndex(where: { $0.id == jobId }) {
                             self.jobs[i].progress = 1

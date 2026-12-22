@@ -3,6 +3,7 @@ import SwiftUI
 // MARK: - Highlights Hub
 
 struct HighlightsHubView: View {
+    var onOpenHighlight: ((String, Int, String) -> Void)? = nil
     private let db = AppDatabase.shared
     @State private var query = ""
 
@@ -42,10 +43,19 @@ struct HighlightsHubView: View {
                 ContentUnavailableView("하이라이트가 없습니다", systemImage: "highlighter")
             }
             ForEach(filtered) { h in
+                let canOpen = onOpenHighlight != nil && db.getBook(h.bookId) != nil
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(bookTitle(for: h.bookId))
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text(bookTitle(for: h.bookId))
+                            .font(.caption.bold())
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if canOpen {
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Text(h.text)
                         .font(.body)
                         .padding(6)
@@ -55,6 +65,12 @@ struct HighlightsHubView: View {
                     }
                 }
                 .padding(.vertical, 4)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if canOpen {
+                        onOpenHighlight?(h.bookId, h.spineIndex, h.id)
+                    }
+                }
             }
             .onDelete { idx in
                 for i in idx { db.deleteHighlight(id: filtered[i].id) }
