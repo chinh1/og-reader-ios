@@ -77,6 +77,9 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     var pauseLevel: Int {
         didSet { defaults.set(pauseLevel, forKey: "tts_pause_level") }
     }
+    var dialogueProsody: Bool {
+        didSet { defaults.set(dialogueProsody, forKey: "tts_dialogue_prosody") }
+    }
 
     var onFinishChapter: (() -> Void)?
     var onHighlightSentence: ((Int) -> Void)?
@@ -102,6 +105,7 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         self.azureVoice = "ko-KR-SunHiNeural"
         self.scrollWhileAloud = true
         self.pauseLevel = 2
+        self.dialogueProsody = true
         super.init()
         reload()
         synthesizer.delegate = self
@@ -120,6 +124,7 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         self.azureVoice = defaults.string(forKey: "tts_azure_voice") ?? "ko-KR-SunHiNeural"
         self.scrollWhileAloud = defaults.object(forKey: "tts_scroll_while") as? Bool ?? true
         self.pauseLevel = defaults.object(forKey: "tts_pause_level") as? Int ?? 2
+        self.dialogueProsody = defaults.object(forKey: "tts_dialogue_prosody") as? Bool ?? true
     }
 
     var azureKey: String {
@@ -376,7 +381,29 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         }
     }
 
+    private func prosodyAdjustments(for rawText: String, isDialogue: Bool) -> (rateMul: Float, pitchOffset: Float) {
+        guard dialogueProsody else { return (1.0, 0.0) }
+        var rateMul: Float = isDialogue ? 1.03 : 1.0
+        var pitchOffset: Float = isDialogue ? 0.08 : 0.0
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"“”「」『』‘’"))
+        if trimmed.hasSuffix("…") || trimmed.hasSuffix("...") || trimmed.hasSuffix("..") {
+            rateMul *= 0.91
+            pitchOffset -= 0.03
+        } else if trimmed.hasSuffix("!") || trimmed.hasSuffix("！") {
+            rateMul *= 1.05
+            pitchOffset += 0.06
+        } else if trimmed.hasSuffix("?") || trimmed.hasSuffix("？") {
+            rateMul *= 0.97
+            pitchOffset += 0.05
+        }
+        return (rateMul, pitchOffset)
+    }
+
     private func speakSystem(_ text: String) {
+        let idx = currentSentenceIndex
+        let isDlg = idx < sentenceIsDialogue.count ? sentenceIsDialogue[idx] : false
+        let adj = prosodyAdjustments(for: text, isDialogue: isDlg)
         let utt = AVSpeechUtterance(string: text)
         if !selectedVoiceId.isEmpty, let v = AVSpeechSynthesisVoice(identifier: selectedVoiceId) {
             utt.voice = v
@@ -384,17 +411,22 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
             utt.voice = AVSpeechSynthesisVoice(language: "ko-KR")
         }
         // Map 0.5..2.0 multiplier to AVSpeechUtterance rate (0.5 is default normal rate)
-        let mappedRate = AVSpeechUtteranceDefaultSpeechRate * pow(rate, 0.75)
+        let effectiveRate = max(0.5, min(2.0, rate * adj.rateMul))
+        let mappedRate = AVSpeechUtteranceDefaultSpeechRate * pow(effectiveRate, 0.75)
         utt.rate = max(AVSpeechUtteranceMinimumSpeechRate, min(AVSpeechUtteranceMaximumSpeechRate, mappedRate))
-        utt.pitchMultiplier = pitch
+        utt.pitchMultiplier = max(0.5, min(2.0, pitch + adj.pitchOffset))
         synthesizer.speak(utt)
     }
 
     private func playAzureFile(_ url: URL) {
         do {
+            let idx = currentSentenceIndex
+            let isDlg = idx < sentenceIsDialogue.count ? sentenceIsDialogue[idx] : false
+            let raw = idx < sentences.count ? sentences[idx] : ""
+            let adj = prosodyAdjustments(for: raw, isDialogue: isDlg)
             let player = try AVAudioPlayer(contentsOf: url)
             player.enableRate = true
-            player.rate = rate
+            player.rate = max(0.5, min(2.0, rate * adj.rateMul))
             player.delegate = self
             player.prepareToPlay()
             player.play()
@@ -416,7 +448,23 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
 
     private func advanceAfterPause() {
         let gapsMs = [0, 150, 350, 600]
-        let gap = Double(gapsMs[max(0, min(pauseLevel, 3))]) / 1000.0
+        var gap = Double(gapsMs[max(0, min(pauseLevel, 3))]) / 1000.0
+        let curIdx = currentSentenceIndex
+        let nextIdx = curIdx + 1
+        if dialogueProsody && pauseLevel > 0 && nextIdx < sentences.count {
+            let curDlg = curIdx < sentenceIsDialogue.count ? sentenceIsDialogue[curIdx] : false
+            let nextDlg = nextIdx < sentenceIsDialogue.count ? sentenceIsDialogue[nextIdx] : false
+            if curDlg != nextDlg {
+                gap += 0.20
+            }
+            let curRaw = sentences[curIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"“”「」『』‘’"))
+            if curRaw.hasSuffix("…") || curRaw.hasSuffix("...") {
+                gap += 0.16
+            } else if curRaw.hasSuffix("!") || curRaw.hasSuffix("?") || curRaw.hasSuffix("！") || curRaw.hasSuffix("？") {
+                gap += 0.08
+            }
+        }
         stepTask = Task {
             if gap > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(gap * 1_000_000_000))
@@ -505,11 +553,20 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
     }
 
     private static func splitDialogueQuotes(_ text: String) -> [(text: String, isDialogue: Bool)] {
-        let pattern = #"[“"「『][^”"」』]+[”"」』]"#
-        guard let rx = try? NSRegularExpression(pattern: pattern) else { return [(text, false)] }
-        let ns = text as NSString
-        let matches = rx.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        guard !matches.isEmpty else { return [(text, false)] }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        // Match closed quotes: “...”, "...", 「...」, 『...』, ‘...’
+        let pattern = #"[“"「『‘][^”"」』’]+[”"」』’]"#
+        guard let rx = try? NSRegularExpression(pattern: pattern) else { return [(trimmed, false)] }
+        let ns = trimmed as NSString
+        let matches = rx.matches(in: trimmed, range: NSRange(location: 0, length: ns.length))
+        if matches.isEmpty {
+            // Unclosed single-paragraph dialogue line (common in Korean webnovels)
+            if let first = trimmed.first, "“\"「『".contains(first) {
+                return [(trimmed, true)]
+            }
+            return [(trimmed, false)]
+        }
 
         var parts: [(text: String, isDialogue: Bool)] = []
         var cursor = 0
@@ -527,7 +584,7 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
             let after = ns.substring(from: cursor).trimmingCharacters(in: .whitespacesAndNewlines)
             if !after.isEmpty { parts.append((after, false)) }
         }
-        return parts.isEmpty ? [(text, false)] : parts
+        return parts.isEmpty ? [(trimmed, false)] : parts
     }
 
     private func normalizeForSpeech(_ raw: String) -> String {
@@ -535,6 +592,10 @@ final class ReadAloudEngine: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlaye
         // Apply pronunciation dictionary
         for entry in AppDatabase.shared.pronEntries where !entry.word.isEmpty {
             s = s.replacingOccurrences(of: entry.word, with: entry.reading)
+        }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        if dialogueProsody {
+            s = s.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”「」『』‘’"))
         }
         s = s.replacingOccurrences(of: "※", with: "")
         s = s.replacingOccurrences(of: "○○", with: "모모")

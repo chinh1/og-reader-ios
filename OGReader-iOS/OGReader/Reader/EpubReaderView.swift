@@ -860,6 +860,10 @@ struct EpubReaderView: View {
                         Text("보통").tag(2)
                         Text("길게").tag(3)
                     }
+                    Toggle("대화 톤·호흡 살리기 (무료·로컬)", isOn: Binding(
+                        get: { ReadAloudEngine.shared.dialogueProsody },
+                        set: { ReadAloudEngine.shared.dialogueProsody = $0 }
+                    ))
                     Toggle("소리 내 읽는 동안 스크롤 보기", isOn: Binding(
                         get: { ReadAloudEngine.shared.scrollWhileAloud },
                         set: { ReadAloudEngine.shared.scrollWhileAloud = $0 }
