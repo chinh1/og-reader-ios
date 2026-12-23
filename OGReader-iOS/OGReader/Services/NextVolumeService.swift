@@ -340,33 +340,103 @@ final class NextVolumeService {
 
     private func findNextCloud115(for book: BookEntity, origin: BookOrigin) async -> NextVolumeCandidate? {
         guard let serverId = origin.serverId,
-              let srv = ServerSettings.shared.get(serverId),
-              let cid = origin.folderPath, !cid.isEmpty else {
+              let srv = ServerSettings.shared.get(serverId) else {
             return nil
         }
-        do {
-            let list = try await Cloud115Client.shared.listFiles(cid: cid, cookie: srv.password)
-            let books = list.filter { !$0.isFolder && RemoteFileHelper.isBookName($0.name) }
-                .sorted { ShelfSearch.naturalCompare($0.name, $1.name) == .orderedAscending }
-            let pickcode = origin.url ?? ""
-            let idx = books.firstIndex { item in
+        let savedCid = (origin.folderPath?.isEmpty == false ? origin.folderPath! : "0")
+        let pickcode = origin.url ?? ""
+        let prefix = Self.seriesPrefix(from: book.title)
+
+        func matchIndex(in books: [Cloud115Item]) -> Int? {
+            if let i = books.firstIndex(where: { item in
                 if !pickcode.isEmpty && item.pickcode == pickcode { return true }
-                let oid = "cloud115:\(srv.id):\(item.id)"
-                if oid == book.opdsId { return true }
+                if let oid = book.opdsId, oid == "cloud115:\(srv.id):\(item.id)" { return true }
+                return false
+            }) { return i }
+
+            if let i = books.firstIndex(where: { item in
                 let stem = (item.name as NSString).deletingPathExtension
                 return stem.caseInsensitiveCompare(book.title) == .orderedSame
+            }) { return i }
+
+            // Handle padding mismatch like "학사신공 1권" vs "학사신공 01권.epub"
+            let curNum = Self.volumeNumber(from: book.title)
+            if !prefix.isEmpty, let curNum {
+                return books.firstIndex(where: { item in
+                    Self.seriesPrefix(from: item.name) == prefix && Self.volumeNumber(from: item.name) == curNum
+                })
             }
-            guard let i = idx, i + 1 < books.count else { return nil }
-            let next = books[i + 1]
-            let oid = "cloud115:\(srv.id):\(next.id)"
-            if let existing = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil),
-               BookStore.shared.hasBookFiles(existing.id) {
-                return .local(existing)
-            }
-            return .cloud115(server: srv, item: next, cid: cid, folderName: origin.title)
-        } catch {
             return nil
         }
+
+        var candidateBooks: [Cloud115Item] = []
+        var matchedIdx: Int?
+
+        // 1. Try saved folder cid first (unless it's root "0")
+        if savedCid != "0" {
+            if let list = try? await Cloud115Client.shared.listFiles(cid: savedCid, cookie: srv.password) {
+                let books = list.filter { !$0.isFolder && RemoteFileHelper.isBookName($0.name) }
+                    .sorted { ShelfSearch.naturalCompare($0.name, $1.name) == .orderedAscending }
+                if let idx = matchIndex(in: books) {
+                    candidateBooks = books
+                    matchedIdx = idx
+                }
+            }
+        }
+
+        // 2. Fallback: search by series prefix across 115 (fixes downloads started from search or folders > 200 items)
+        if matchedIdx == nil && !prefix.isEmpty && prefix.count >= 2 {
+            if let list = try? await Cloud115Client.shared.searchFiles(query: prefix, cid: "0", cookie: srv.password) {
+                let books = list.filter { !$0.isFolder && RemoteFileHelper.isBookName($0.name) }
+                    .sorted { ShelfSearch.naturalCompare($0.name, $1.name) == .orderedAscending }
+                if let idx = matchIndex(in: books) {
+                    let cur = books[idx]
+                    // If we learned the real parent folder cid from search, list that folder first for exact siblings
+                    if !cur.cid.isEmpty && cur.cid != "0",
+                       let siblingList = try? await Cloud115Client.shared.listFiles(cid: cur.cid, cookie: srv.password) {
+                        let siblings = siblingList.filter { !$0.isFolder && RemoteFileHelper.isBookName($0.name) }
+                            .sorted { ShelfSearch.naturalCompare($0.name, $1.name) == .orderedAscending }
+                        if let sIdx = matchIndex(in: siblings) {
+                            candidateBooks = siblings
+                            matchedIdx = sIdx
+                        }
+                    }
+                    if matchedIdx == nil {
+                        // Filter search results to the same series prefix so we never jump to unrelated files
+                        let sameSeries = books.filter { Self.seriesPrefix(from: $0.name) == prefix }
+                        if let sIdx = matchIndex(in: sameSeries) {
+                            candidateBooks = sameSeries
+                            matchedIdx = sIdx
+                        }
+                    }
+                }
+            }
+        }
+
+        guard let i = matchedIdx, i + 1 < candidateBooks.count else { return nil }
+        let next = candidateBooks[i + 1]
+        let nextCid = !next.cid.isEmpty ? next.cid : savedCid
+        let oid = "cloud115:\(srv.id):\(next.id)"
+        if let existing = AppDatabase.shared.findBookBySource(opdsId: oid, sourceUrl: nil),
+           BookStore.shared.hasBookFiles(existing.id) {
+            return .local(existing)
+        }
+        return .cloud115(server: srv, item: next, cid: nextCid, folderName: origin.title)
+    }
+
+    static func volumeNumber(from title: String) -> Int? {
+        var s = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = s.lowercased()
+        for ext in [".epub", ".cbz", ".cbr", ".zip", ".rar", ".pdf", ".txt"] {
+            if lower.hasSuffix(ext) {
+                s = String(s.dropLast(ext.count))
+                break
+            }
+        }
+        let pattern = #"(\d+)\s*(?:권|화|장|편|부|회)?\s*$"#
+        guard let r = s.range(of: pattern, options: .regularExpression) else { return nil }
+        let digits = s[r].filter { $0.isNumber }
+        return Int(digits)
     }
 
     // MARK: - OPDS Resolver

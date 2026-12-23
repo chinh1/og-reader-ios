@@ -284,8 +284,9 @@ final class Cloud115Client {
             let entity = OwnAudioImporter.importFolder(urls: [tmp], title: title)
             return "오디오북 추가됨: \(entity.title)"
         }
+        let effectiveCid = !item.cid.isEmpty ? item.cid : cid
         let origin: BookOrigin? = serverId.map {
-            BookOrigin(type: "cloud115", serverId: $0, url: item.pickcode, title: folderName, folderPath: cid)
+            BookOrigin(type: "cloud115", serverId: $0, url: item.pickcode, title: folderName, folderPath: effectiveCid)
         }
         let oid = serverId.map { "cloud115:\($0):\(item.id)" }
         let book = try BookStore.shared.importBook(
@@ -310,7 +311,8 @@ final class Cloud115Client {
     ) async throws -> BookEntity {
         let tmp = try await downloadToTemp(item: item, cookie: cookie)
         defer { try? FileManager.default.removeItem(at: tmp) }
-        let origin = BookOrigin(type: "cloud115", serverId: serverId, url: item.pickcode, title: folderName, folderPath: cid)
+        let effectiveCid = !item.cid.isEmpty ? item.cid : cid
+        let origin = BookOrigin(type: "cloud115", serverId: serverId, url: item.pickcode, title: folderName, folderPath: effectiveCid)
         return try BookStore.shared.importBook(
             from: tmp,
             fileNameHint: item.name,
