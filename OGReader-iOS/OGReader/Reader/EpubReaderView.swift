@@ -131,11 +131,12 @@ struct EpubReaderView: View {
                         toggleCornerBookmark()
                     } label: {
                         Image(systemName: hasBookmarkHere ? "bookmark.fill" : "bookmark")
-                            .font(.system(size: 15))
+                            .font(.callout)
                             .foregroundStyle(hasBookmarkHere ? resolvedTheme.accentColor : resolvedTheme.mutedColor.opacity(0.45))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel(hasBookmarkHere ? "책갈피 해제" : "책갈피 추가")
                 }
                 Spacer()
             }
@@ -324,7 +325,7 @@ struct EpubReaderView: View {
     // MARK: - Top & Bottom Bars
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 4) {
             Button {
                 AppSettings.shared.lastOpenBookId = nil
                 cleanupReader()
@@ -332,7 +333,10 @@ struct EpubReaderView: View {
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.headline)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("닫기")
 
             Text(book?.title ?? "")
                 .font(.subheadline.weight(.semibold))
@@ -345,7 +349,10 @@ struct EpubReaderView: View {
             } label: {
                 Image(systemName: ReadAloudEngine.shared.isActive ? "headphones.circle.fill" : "headphones")
                     .font(.title3)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("소리 내 읽기")
 
             if AiPrefs.shared.hasKey {
                 Menu {
@@ -374,13 +381,18 @@ struct EpubReaderView: View {
                         }
                     }
                 } label: {
-                    if isTranslating {
-                        ProgressView().scaleEffect(0.8)
-                    } else {
-                        Image(systemName: prefs.translateEnabled ? "globe.asia.australia.fill" : "globe")
-                            .font(.title3)
+                    Group {
+                        if isTranslating {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Image(systemName: prefs.translateEnabled ? "globe.asia.australia.fill" : "globe")
+                                .font(.title3)
+                        }
                     }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
+                .accessibilityLabel("AI 번역")
             }
 
             Button {
@@ -391,18 +403,24 @@ struct EpubReaderView: View {
             } label: {
                 Text("Aa")
                     .font(.headline.weight(.bold))
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("글자 및 화면 설정")
 
             Button {
                 activeSheet = .menu
             } label: {
                 Image(systemName: "line.3.horizontal")
                     .font(.title3)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("메뉴")
         }
         .foregroundStyle(resolvedTheme.fgColor)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
         .background(resolvedTheme.bgColor.opacity(0.95))
         .overlay(alignment: .bottom) {
             Divider().background(resolvedTheme.ruleColor)
@@ -432,7 +450,10 @@ struct EpubReaderView: View {
                         if spineIndex > 0 { loadChapter(spineIndex - 1, start: 0) }
                     } label: {
                         Image(systemName: "backward.end.fill")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("이전 장")
                     .disabled(spineIndex == 0)
 
                     Slider(
@@ -451,7 +472,10 @@ struct EpubReaderView: View {
                         if spineIndex + 1 < pkg.spine.count { loadChapter(spineIndex + 1, start: 0) }
                     } label: {
                         Image(systemName: "forward.end.fill")
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("다음 장")
                     .disabled(spineIndex + 1 >= pkg.spine.count)
                 }
                 .foregroundStyle(resolvedTheme.fgColor)

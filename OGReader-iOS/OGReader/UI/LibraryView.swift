@@ -198,6 +198,7 @@ struct LibraryView: View {
                             Image(systemName: "plus")
                                 .fontWeight(.medium)
                         }
+                        .accessibilityLabel("책 추가")
                         Menu {
                             Picker("정렬", selection: $sort) {
                                 ForEach(ShelfSort.allCases) { s in Text(s.rawValue).tag(s) }
@@ -214,6 +215,7 @@ struct LibraryView: View {
                         } label: {
                             Image(systemName: "ellipsis.circle")
                         }
+                        .accessibilityLabel("더 보기")
                     }
                 }
             }
@@ -639,7 +641,7 @@ private struct BookTileView: View {
                     .overlay(alignment: .topLeading) {
                         if !book.format.isEmpty {
                             Text(book.format.uppercased())
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.caption2.weight(.bold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
                                 .background(.ultraThinMaterial, in: Capsule())
@@ -654,7 +656,7 @@ private struct BookTileView: View {
                                 .padding(7)
                         } else if book.sourceUrl?.hasPrefix("bookoasis-stream://") == true {
                             Text("실시간")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.caption2.weight(.bold))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2.5)

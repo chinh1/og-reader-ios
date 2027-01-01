@@ -346,14 +346,18 @@ struct ComicPdfReaderView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 4) {
             Button {
                 AppSettings.shared.lastOpenBookId = nil
                 cleanup()
                 if let onClose { onClose() } else { dismiss() }
             } label: {
                 Image(systemName: "chevron.left")
+                    .font(.headline)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("닫기")
             Text(displayTitle)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
@@ -362,12 +366,18 @@ struct ComicPdfReaderView: View {
                 toggleBookmark()
             } label: {
                 Image(systemName: "bookmark")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("책갈피 추가")
             Button {
                 showBookmarks = true
             } label: {
                 Image(systemName: "list.bullet")
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("책갈피 목록")
             Button {
                 withAnimation {
                     showBars = false
@@ -375,11 +385,16 @@ struct ComicPdfReaderView: View {
                 }
             } label: {
                 Text("Aa").font(.headline.bold())
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("보기 설정")
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .background(Color.black.opacity(0.82))
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(.ultraThinMaterial.opacity(0.95))
+        .background(Color.black.opacity(0.55))
+        .environment(\.colorScheme, .dark)
     }
 
     private var bottomBar: some View {
@@ -391,7 +406,7 @@ struct ComicPdfReaderView: View {
                 Text("\(Int(Float(currentPage + 1) / Float(max(1, totalPages)) * 100))%")
                     .font(.caption.monospacedDigit())
             }
-            .foregroundStyle(.white.opacity(0.8))
+            .foregroundStyle(.white.opacity(0.85))
 
             Slider(
                 value: Binding(
@@ -403,7 +418,9 @@ struct ComicPdfReaderView: View {
             .tint(.white)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
-        .background(Color.black.opacity(0.82))
+        .background(.ultraThinMaterial.opacity(0.95))
+        .background(Color.black.opacity(0.55))
+        .environment(\.colorScheme, .dark)
     }
 
     private var aaSheet: some View {

@@ -369,7 +369,7 @@ struct AudiobookCatalogScreen: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     .overlay(alignment: .topLeading) {
                                         Image(systemName: "headphones")
-                                            .font(.system(size: 9, weight: .bold))
+                                            .font(.caption2.weight(.bold))
                                             .padding(5)
                                             .background(.ultraThinMaterial, in: Circle())
                                             .padding(5)

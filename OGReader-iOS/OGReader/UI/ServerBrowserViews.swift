@@ -47,6 +47,7 @@ struct ServerListView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .accessibilityLabel("서버 추가")
             }
         }
         .sheet(item: $editingServer) { srv in
@@ -400,7 +401,7 @@ struct OpdsBrowseView: View {
                             Spacer()
                             if let fmt = opdsFormatLabel(for: entry) {
                                 Text(fmt)
-                                    .font(.system(size: 10, weight: .semibold))
+                                    .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
@@ -1168,7 +1169,7 @@ struct Cloud115BrowseView: View {
         .scrollContentBackground(.hidden)
         .background(AppSettings.shared.themeMode.readerTheme?.bgColor ?? Color(.systemGroupedBackground))
         .navigationTitle(title)
-        .searchable(text: $query, prompt: "115 파일 검색")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "115 파일 검색")
         .onSubmit(of: .search) {
             Task { await runSearch() }
         }
@@ -1186,6 +1187,7 @@ struct Cloud115BrowseView: View {
                         Image(systemName: isCurrentFav ? "star.fill" : "star")
                             .foregroundStyle(isCurrentFav ? .yellow : .primary)
                     }
+                    .accessibilityLabel(isCurrentFav ? "즐겨찾기 해제" : "즐겨찾기 추가")
                 }
                 if selectMode && !selectedIds.isEmpty {
                     Button("받기 (\(selectedIds.count))") {

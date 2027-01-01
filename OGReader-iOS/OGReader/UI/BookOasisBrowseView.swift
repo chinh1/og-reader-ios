@@ -242,6 +242,7 @@ struct BookOasisBrowseView: View {
                 booksContent
             }
         }
+        .id(dbType)
         .navigationTitle(server.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -272,6 +273,7 @@ struct BookOasisBrowseView: View {
                 } label: {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                 }
+                .accessibilityLabel("보관함 및 정렬")
             }
         }
     }
@@ -289,7 +291,7 @@ struct BookOasisBrowseView: View {
             }
             .padding(.vertical, 10)
         }
-        .searchable(text: $searchText, prompt: "시리즈 · 책 · 작가 검색")
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "시리즈 · 책 · 작가 검색")
         .onSubmit(of: .search) {
             activeQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             Task { await reloadAll() }
@@ -407,7 +409,7 @@ struct BookOasisBrowseView: View {
                                 .overlay(alignment: .topLeading) {
                                     if !b.fileFormat.isEmpty {
                                         Text(b.fileFormat == "imgdir" ? "IMG" : b.fileFormat.uppercased())
-                                            .font(.system(size: 9, weight: .bold))
+                                            .font(.caption2.weight(.bold))
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 2)
                                             .background(.ultraThinMaterial, in: Capsule())
@@ -473,7 +475,7 @@ struct BookOasisBrowseView: View {
                                         .overlay(alignment: .topLeading) {
                                             if !s.fileFormat.isEmpty {
                                                 Text(s.fileFormat == "imgdir" ? "IMG" : s.fileFormat.uppercased())
-                                                    .font(.system(size: 9, weight: .bold))
+                                                    .font(.caption2.weight(.bold))
                                                     .padding(.horizontal, 5)
                                                     .padding(.vertical, 2)
                                                     .background(.ultraThinMaterial, in: Capsule())
